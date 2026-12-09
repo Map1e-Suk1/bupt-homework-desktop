@@ -1,6 +1,7 @@
 # BUPT 云邮作业桌面看板
 
 此产物为完完全全的vibe coding产物，仍处在产品验证期，尚待完善功能。欢迎提建议 ~~这反重力额度怎么给这么少，****，完全不够蹬~~
+
 @特别鸣谢：Antigravity, Gemini 4 Hydrogen.
 
 轻量级 Windows 桌面端北邮云邮（`ucloud.bupt.edu.cn`）待办作业看板。 ~~相信把此软件挂在桌面上的你一定不会忘记代办的~~
