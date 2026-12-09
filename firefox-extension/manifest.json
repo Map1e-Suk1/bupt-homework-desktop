@@ -1,0 +1,38 @@
+{
+  "manifest_version": 2,
+  "name": "BUPT 云邮作业同步助手",
+  "version": "1.0.0",
+  "description": "自动同步北邮云邮登录鉴权到本地桌面作业看板，支持统一认证在线时静默续期。",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "bupt-homework-sync@local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "icons": {
+    "48": "icon48.png",
+    "96": "icon96.png"
+  },
+  "permissions": [
+    "webRequest",
+    "tabs",
+    "alarms",
+    "storage",
+    "https://apiucloud.bupt.edu.cn/*",
+    "https://ucloud.bupt.edu.cn/*",
+    "https://auth.bupt.edu.cn/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "browser_action": {
+    "default_popup": "popup.html",
+    "default_title": "BUPT 云邮作业同步助手",
+    "default_icon": {
+      "48": "icon48.png",
+      "96": "icon96.png"
+    }
+  }
+}

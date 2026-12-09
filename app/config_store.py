@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+import base64
+import json
+import re
+import threading
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+
+DEFAULT_REMINDER_MINUTES = [48 * 60, 24 * 60, 6 * 60, 60]
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat()
+
+
+def infer_user_id_from_jwt(token: str) -> str:
+    raw = (token or "").strip()
+    if raw.lower().startswith("bearer "):
+        raw = raw[7:].strip()
+    try:
+        parts = raw.split(".")
+        if len(parts) < 2:
+            return ""
+        payload = parts[1]
+        padding = "=" * ((4 - len(payload) % 4) % 4)
+        decoded = base64.urlsafe_b64decode(payload + padding).decode("utf-8")
+        obj = json.loads(decoded)
+        for key in ("user_id", "userId", "sub"):
+            val = obj.get(key)
+            if val is not None and str(val).strip():
+                return str(val).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def parse_reminder_spec(text: str) -> list[int]:
+    """Parse comma-separated durations like '48h, 24h, 6h, 30m, 2d' into sorted descending minutes."""
+    if not text or not text.strip():
+        return []
+    minutes_set: set[int] = set()
+    tokens = re.split(r"[,，;\s]+", text.strip())
+    for tok in tokens:
+        if not tok:
+            continue
+        m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(d|h|m|天|小时|时|分钟|分)?", tok.lower())
+        if not m:
+            raise ValueError(f"无法识别的时间格式：{tok!r}（示例：48h, 24h, 6h, 30m）")
+        num = float(m.group(1))
+        unit = m.group(2) or "h"
+        if unit in ("d", "天"):
+            mins = int(round(num * 24 * 60))
+        elif unit in ("h", "小时", "时"):
+            mins = int(round(num * 60))
+        else:
+            mins = int(round(num))
+        if mins <= 0:
+            raise ValueError(f"提前提醒时间必须大于 0：{tok!r}")
+        minutes_set.add(mins)
+    return sorted(minutes_set, reverse=True)
+
+
+def format_reminder_spec(minutes_list: list[int]) -> str:
+    parts: list[str] = []
+    for mins in sorted(set(minutes_list), reverse=True):
+        if mins % (24 * 60) == 0 and mins >= 48 * 60:
+            parts.append(f"{mins // (24 * 60)}d")
+        elif mins % 60 == 0:
+            parts.append(f"{mins // 60}h")
+        elif mins >= 60:
+            parts.append(f"{mins / 60:.1f}h".rstrip("0").rstrip("."))
+        else:
+            parts.append(f"{mins}m")
+    return ", ".join(parts)
+
+
+@dataclass
+class AppConfig:
+    port: int = 28765
+    refresh_interval_minutes: int = 30
+    reminder_minutes: list[int] = field(default_factory=lambda: list(DEFAULT_REMINDER_MINUTES))
+    notify_new_homework: bool = True
+    notify_auth_expired: bool = True
+    theme_mode: str = "system"  # system | light | dark
+    board_visible_on_start: bool = True
+    board_topmost: bool = False
+    board_opacity: float = 0.98
+    board_x: int | None = None
+    board_y: int | None = None
+    board_width: int = 424
+    board_height: int = 560
+    autostart: bool = False
+    disable_system_proxy: bool = False
+    hotkey_enabled: bool = True
+
+
+@dataclass
+class AuthData:
+    authorization: str = ""
+    blade_auth: str = ""
+    user_id: str = ""
+    home_url: str = "https://ucloud.bupt.edu.cn/uclass/#/student/homePage"
+    last_sync_at: str = ""
+    source: str = ""
+    auth_state: str = "unconfigured"  # unconfigured | ok | expired
+    auth_expired_notified: bool = False
+    need_renew: bool = False
+    force_renew: bool = False
+
+
+@dataclass
+class AppState:
+    assignments: list[dict[str, Any]] = field(default_factory=list)
+    known_ids: list[str] = field(default_factory=list)
+    notified_thresholds: dict[str, list[int]] = field(default_factory=dict)
+    details_cache: dict[str, Any] = field(default_factory=dict)
+    last_refresh_at: str = ""
+    last_error: str = ""
+
+
+class DataStore:
+    """Thread-safe JSON persistence for config, auth headers, and assignment state."""
+
+    def __init__(self, base_dir: Path) -> None:
+        self.base_dir = base_dir
+        self.data_dir = base_dir / "data"
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.config_path = self.data_dir / "config.json"
+        self.auth_path = self.data_dir / "auth.json"
+        self.state_path = self.data_dir / "state.json"
+        self.course_map_path = self.data_dir / "course_map.json"
+        self._lock = threading.RLock()
+
+        self.config = self._load_dataclass(self.config_path, AppConfig)
+        self.auth = self._load_dataclass(self.auth_path, AuthData)
+        self.state = self._load_dataclass(self.state_path, AppState)
+
+    @staticmethod
+    def _atomic_write(path: Path, payload: dict[str, Any]) -> None:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+
+    def _load_dataclass(self, path: Path, cls: type[Any]) -> Any:
+        if not path.exists():
+            return cls()
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return cls()
+            valid = {k: v for k, v in raw.items() if k in cls.__dataclass_fields__}
+            return cls(**valid)
+        except Exception:
+            return cls()
+
+    def save_config(self) -> None:
+        with self._lock:
+            self._atomic_write(self.config_path, asdict(self.config))
+
+    def save_auth(self) -> None:
+        with self._lock:
+            self._atomic_write(self.auth_path, asdict(self.auth))
+
+    def save_state(self) -> None:
+        with self._lock:
+            self._atomic_write(self.state_path, asdict(self.state))
+
+    def update_tokens(
+        self,
+        *,
+        authorization: str,
+        blade_auth: str,
+        home_url: str = "",
+        source: str = "",
+    ) -> bool:
+        """Persist synced tokens. Return True if a homework refresh is warranted."""
+        with self._lock:
+            new_auth = authorization.strip() if authorization else self.auth.authorization
+            new_blade = blade_auth.strip() if blade_auth else self.auth.blade_auth
+            tokens_changed = (
+                new_auth != self.auth.authorization
+                or new_blade != self.auth.blade_auth
+                or self.auth.auth_state != "ok"
+                or not self.state.last_refresh_at
+            )
+            self.auth.authorization = new_auth
+            self.auth.blade_auth = new_blade
+            inferred = infer_user_id_from_jwt(self.auth.blade_auth) or infer_user_id_from_jwt(
+                self.auth.authorization
+            )
+            if inferred:
+                self.auth.user_id = inferred
+            if home_url and "roleId=" in home_url:
+                self.auth.home_url = home_url.strip()
+            self.auth.last_sync_at = now_iso()
+            if source:
+                self.auth.source = source
+            if self.auth.authorization or self.auth.blade_auth:
+                self.auth.auth_state = "ok"
+            self.auth.auth_expired_notified = False
+            self.auth.need_renew = False
+            self.auth.force_renew = False
+            self.save_auth()
+            return tokens_changed
+
+    def mark_auth_expired(self, *, request_renew: bool = True) -> bool:
+        """Mark auth expired. Returns True if caller should dispatch a 1-time notification."""
+        with self._lock:
+            self.auth.auth_state = "expired"
+            if request_renew:
+                self.auth.need_renew = True
+            self.save_auth()
+            return False
+
+    def mark_cas_login_required(self) -> bool:
+        """Called when silent renewal failed at CAS login. Returns True if not yet notified."""
+        with self._lock:
+            self.auth.auth_state = "expired"
+            self.auth.need_renew = False
+            self.auth.force_renew = False
+            should_notify = not self.auth.auth_expired_notified
+            if should_notify:
+                self.auth.auth_expired_notified = True
+            self.save_auth()
+            return should_notify

@@ -1,0 +1,5 @@
+requests>=2.31.0
+pillow>=10.0.0
+pystray>=0.19.5
+winotify>=1.1.0
+pywebview>=6.0

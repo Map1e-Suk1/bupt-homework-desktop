@@ -1,0 +1,598 @@
+from __future__ import annotations
+
+import json
+import os
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+import webview
+
+from app.config_store import DataStore
+from app.monitor_service import MonitorService
+from app.ucloud_client import parse_datetime
+from app.ui_assets_server import UIAssetServer
+from app.ui_theme import classify_deadline, get_palette
+from app.win32_window import (
+    apply_dwm_chrome,
+    attach_frameless_resize_subclass,
+    attach_hidden_taskbar_owner,
+    begin_native_drag,
+    begin_native_resize,
+    clamp_bounds_to_monitors,
+    enforce_no_taskbar_button,
+    force_foreground,
+    get_form_hwnd,
+    get_monitor_work_rect,
+    get_window_bounds,
+    set_form_backgrounds,
+    set_window_bounds,
+)
+
+
+def format_due_clock(deadline_str: str) -> str:
+    dt = parse_datetime(deadline_str)
+    if dt is None:
+        return deadline_str or "未设置"
+    local_dt = dt.astimezone() if dt.tzinfo else dt
+    return local_dt.strftime("%m-%d %H:%M")
+
+
+def format_sync_clock(iso_str: str) -> str:
+    if not iso_str:
+        return "尚未刷新"
+    try:
+        dt = datetime.fromisoformat(iso_str)
+        local_dt = dt.astimezone() if dt.tzinfo else dt
+        return local_dt.strftime("%m-%d %H:%M")
+    except Exception:
+        return iso_str[:16]
+
+
+def _format_short_error(err: str) -> str:
+    low = (err or "").lower()
+    if "401" in low or "unauthorized" in low or "expired" in low or "过期" in low:
+        return "登录已过期，请在 Firefox 打开云邮续期"
+    if "timeout" in low or "timed out" in low:
+        return "同步超时，请检查网络连接"
+    if "connection" in low or "resolve" in low or "network" in low:
+        return "网络连接异常，稍后自动重试"
+    if len(err) > 48:
+        return err[:45] + "..."
+    return err
+
+
+class _BoardJsApi:
+    """JS-to-Python bridge for the WebView2 homework board.
+
+    Keep all Python object references prefixed with '_' so pywebview does not inspect them.
+    """
+
+    def __init__(self, owner: TrayPopupWindow) -> None:
+        self._owner = owner
+
+    def start_drag(self) -> None:
+        form = self._owner._form
+        if form is not None:
+            begin_native_drag(form)
+
+    def start_resize(self, edge: str) -> None:
+        form = self._owner._form
+        if form is not None:
+            begin_native_resize(form, str(edge or ""))
+
+    def toggle_pin(self) -> None:
+        self._owner.toggle_topmost()
+
+    def minimize_board(self) -> None:
+        self._owner.hide()
+
+    def hide_board(self) -> None:
+        self._owner.hide()
+
+    def open_ucloud(self) -> None:
+        self._owner.on_open_ucloud()
+
+    def refresh_now(self) -> None:
+        self._owner.service.refresh_now_async()
+
+    def open_settings(self) -> None:
+        self._owner.on_open_settings()
+
+    def get_initial_state(self) -> dict[str, Any]:
+        return self._owner.build_state_payload()
+
+    def fetch_detail(self, aid: str) -> dict[str, Any]:
+        return self._owner._fetch_detail_sync(str(aid))
+
+    def open_local_file(self, path_str: str) -> dict[str, Any]:
+        p = Path(str(path_str or ""))
+        if not p.exists():
+            return {"ok": False, "error": "文件不存在"}
+        try:
+            os.startfile(str(p))
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def open_resource(self, aid: str, idx: int) -> dict[str, Any]:
+        return self._owner._open_resource_sync(str(aid), int(idx))
+
+    def download_resource(self, aid: str, idx: int) -> dict[str, Any]:
+        return self._owner._download_resource_sync(str(aid), int(idx))
+
+
+class TrayPopupWindow:
+    """Edge WebView2 homework board floating window with native 200Hz DWM resize/drag."""
+
+    DEFAULT_WIDTH = 424
+    MIN_WIDTH = 360
+    WIDTH = DEFAULT_WIDTH
+    DEFAULT_HEIGHT = 560
+    MIN_HEIGHT = 360
+
+    def __init__(
+        self,
+        store: DataStore,
+        service: MonitorService,
+        assets: UIAssetServer,
+        *,
+        on_open_settings: Callable[[], None],
+        on_open_ucloud: Callable[[], None],
+        ico_path: Path | None = None,
+    ) -> None:
+        self.store = store
+        self.service = service
+        self.assets = assets
+        self.on_open_settings = on_open_settings
+        self.on_open_ucloud = on_open_ucloud
+        self.ico_path = ico_path
+
+        self.visible = False
+        self.expanded_id: str | None = None
+        self._allow_close = False
+        self._native_hooked = False
+        self._loaded = False
+        self._applied_theme_name: str | None = None
+        self._form: Any = None
+
+        self._cur_w = int(getattr(self.store.config, "board_width", self.DEFAULT_WIDTH) or self.DEFAULT_WIDTH)
+        self._cur_h = int(self.store.config.board_height or self.DEFAULT_HEIGHT)
+        self._cur_x = int(self.store.config.board_x) if self.store.config.board_x is not None else 100
+        self._cur_y = int(self.store.config.board_y) if self.store.config.board_y is not None else 100
+
+        self._api = _BoardJsApi(self)
+        self._win = webview.create_window(
+            "云邮作业看板",
+            url=self.assets.url("board.html"),
+            js_api=self._api,
+            width=self.DEFAULT_WIDTH,
+            height=self.DEFAULT_HEIGHT,
+            frameless=True,
+            easy_drag=False,
+            hidden=True,
+        )
+        self._win.events.loaded += self._on_loaded
+
+    @property
+    def form(self) -> Any:
+        return self._form
+
+    def _on_loaded(self) -> None:
+        self._loaded = True
+        self.ensure_native_setup()
+        self.refresh_view(force_rebuild=True)
+
+    def ensure_native_setup(self) -> None:
+        form = self._win.native
+        if form is None:
+            return
+        self._form = form
+        if self._native_hooked:
+            return
+        self._native_hooked = True
+
+        def _init_on_ui() -> None:
+            form.FormClosing += self._on_form_closing
+            attach_hidden_taskbar_owner(form, ico_path=self.ico_path)
+            attach_frameless_resize_subclass(
+                form,
+                min_w=self.MIN_WIDTH,
+                min_h=self.MIN_HEIGHT,
+                max_w_limit=1280,
+                allow_resize=True,
+                on_bounds_commit=self._on_bounds_commit,
+            )
+            self._restore_geometry_on_ui()
+            self._apply_chrome_on_ui(force=True)
+
+        self._invoke_ui(_init_on_ui, wait=True)
+
+    def _invoke_ui(self, fn: Callable[[], None], *, wait: bool = False) -> None:
+        form = self._form or self._win.native
+        if form is None:
+            return
+        import System
+
+        try:
+            if form.InvokeRequired:
+                if wait:
+                    form.Invoke(System.Action(fn))
+                else:
+                    form.BeginInvoke(System.Action(fn))
+            else:
+                fn()
+        except Exception:
+            pass
+
+    def _on_form_closing(self, _sender: Any, args: Any) -> None:
+        import System.Windows.Forms as WinForms
+
+        if not self._allow_close and args.CloseReason == WinForms.CloseReason.UserClosing:
+            args.Cancel = True
+            self.visible = False
+            try:
+                self._form.Hide()
+            except Exception:
+                pass
+
+    def _on_bounds_commit(self, x: int, y: int, w: int, h: int) -> None:
+        self._cur_x, self._cur_y, self._cur_w, self._cur_h = x, y, w, h
+        self.store.config.board_x = x
+        self.store.config.board_y = y
+        self.store.config.board_width = w
+        self.store.config.board_height = h
+        self.store.save_config()
+
+    def _restore_geometry_on_ui(self) -> None:
+        if self._form is None:
+            return
+        cfg = self.store.config
+        raw_w = int(getattr(cfg, "board_width", self.DEFAULT_WIDTH) or self.DEFAULT_WIDTH)
+        raw_h = int(cfg.board_height or self.DEFAULT_HEIGHT)
+        if cfg.board_x is not None and cfg.board_y is not None:
+            nx, ny, nw, nh = clamp_bounds_to_monitors(int(cfg.board_x), int(cfg.board_y), raw_w, raw_h)
+        else:
+            left, top, right, bottom = get_monitor_work_rect(100, 100)
+            nw = max(self.MIN_WIDTH, min(1160, raw_w))
+            nh = max(self.MIN_HEIGHT, min(max(480, (bottom - top) - 20), raw_h))
+            nx = max(left + 12, right - nw - 20)
+            ny = max(top + 12, bottom - nh - 14)
+        self._cur_x, self._cur_y, self._cur_w, self._cur_h = nx, ny, nw, nh
+        set_window_bounds(self._form, nx, ny, nw, nh)
+
+    def reset_position(self) -> None:
+        self.store.config.board_x = None
+        self.store.config.board_y = None
+        self.store.config.board_width = self.DEFAULT_WIDTH
+        self.store.config.board_height = self.DEFAULT_HEIGHT
+        self.store.save_config()
+        self.ensure_native_setup()
+        self._invoke_ui(self._restore_geometry_on_ui)
+
+    def _apply_chrome_on_ui(self, *, force: bool = False) -> bool:
+        if self._form is None:
+            return False
+        pal = get_palette(self.store.config.theme_mode)
+        changed = pal.name != self._applied_theme_name
+        if force or changed:
+            self._applied_theme_name = pal.name
+            set_form_backgrounds(self._form, pal.bg_card)
+            hwnd = get_form_hwnd(self._form)
+            apply_dwm_chrome(hwnd, is_dark=pal.is_dark, border_color=pal.dwm_border_color)
+        try:
+            self._form.TopMost = bool(self.store.config.board_topmost)
+        except Exception:
+            pass
+        try:
+            op = max(0.4, min(1.0, float(self.store.config.board_opacity or 0.98)))
+            self._form.Opacity = op
+        except Exception:
+            pass
+        return changed
+
+    def apply_opacity(self, value: float) -> None:
+        def _set() -> None:
+            if self._form is not None:
+                try:
+                    self._form.Opacity = max(0.4, min(1.0, float(value)))
+                except Exception:
+                    pass
+
+        self._invoke_ui(_set)
+
+    def toggle_topmost(self) -> None:
+        self.store.config.board_topmost = not bool(self.store.config.board_topmost)
+        self.store.save_config()
+        self.apply_preferences(save=False)
+        self.refresh_view(force_rebuild=False)
+
+    def apply_preferences(self, *, save: bool = False) -> None:
+        self.ensure_native_setup()
+        self._invoke_ui(lambda: self._apply_chrome_on_ui(force=False))
+        self.apply_theme(force=False)
+        if save:
+            self.store.save_config()
+
+    def apply_theme(self, *, force: bool = False) -> bool:
+        pal = get_palette(self.store.config.theme_mode)
+        changed = pal.name != self._applied_theme_name
+        if not force and not changed:
+            return False
+        self._invoke_ui(lambda: self._apply_chrome_on_ui(force=True))
+        if self._loaded:
+            badges_map = {}
+            for item in self.store.state.assignments:
+                aid = str(item.get("id", ""))
+                _, b_txt, b_fg, b_bg, _ = classify_deadline(
+                    str(item.get("deadline", "")),
+                    is_dark=pal.is_dark,
+                )
+                badges_map[aid] = {"badgeText": b_txt, "badgeFg": b_fg, "badgeBg": b_bg}
+            self._eval_js_async(
+                f"window.__BOARD__ && window.__BOARD__.applyTheme({json.dumps(pal.name)}, {json.dumps(badges_map)})"
+            )
+        return True
+
+    def _eval_js_async(self, script: str) -> None:
+        if not self._loaded:
+            return
+        threading.Thread(target=self._safe_eval_js, args=(script,), daemon=True).start()
+
+    def _safe_eval_js(self, script: str) -> None:
+        try:
+            self._win.evaluate_js(script)
+        except Exception:
+            pass
+
+    def _to_cached_detail_payload(
+        self,
+        text: str,
+        image_paths: list[str],
+        resources: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        imgs = []
+        for p_str in image_paths:
+            p = Path(p_str)
+            if p.exists():
+                imgs.append({"path": str(p), "url": self.assets.url(f"image_cache/{p.name}")})
+        return {
+            "text": text,
+            "imagePaths": imgs,
+            "resources": [dict(r) for r in resources],
+        }
+
+    def build_state_payload(self, focus_id: str | None = None) -> dict[str, Any]:
+        pal = get_palette(self.store.config.theme_mode)
+        state = self.store.state
+        auth = self.store.auth
+        assignments_out = []
+        for item in state.assignments:
+            aid = str(item.get("id", ""))
+            deadline = str(item.get("deadline", ""))
+            _, badge_txt, fg_col, bg_col, _ = classify_deadline(deadline, is_dark=pal.is_dark)
+
+            cached = self.store.state.details_cache.get(aid)
+            content = str(item.get("content", "") or "").strip()
+            images = list(item.get("images") or [])
+            resources = list(item.get("resources") or [])
+            if isinstance(cached, dict):
+                if not content:
+                    content = str(cached.get("text", "") or "").strip()
+                if not images:
+                    images = list(cached.get("images") or [])
+                if not resources:
+                    resources = list(cached.get("resources") or [])
+
+            cached_detail_payload = None
+            if content and not images and not resources:
+                cached_detail_payload = self._to_cached_detail_payload(content, [], [])
+
+            assignments_out.append(
+                {
+                    "id": aid,
+                    "course": str(item.get("course", "") or "未分类课程"),
+                    "title": str(item.get("title", "")),
+                    "deadline": deadline,
+                    "dueClock": format_due_clock(deadline),
+                    "badgeText": badge_txt,
+                    "badgeFg": fg_col,
+                    "badgeBg": bg_col,
+                    "cachedDetail": cached_detail_payload,
+                }
+            )
+
+        return {
+            "theme": pal.name,
+            "topmost": bool(self.store.config.board_topmost),
+            "authState": auth.auth_state,
+            "lastError": state.last_error or "",
+            "shortError": _format_short_error(state.last_error or ""),
+            "lastSyncClock": format_sync_clock(state.last_refresh_at),
+            "assignments": assignments_out,
+            "focusId": focus_id,
+        }
+
+    def refresh_view(self, force_rebuild: bool = False) -> None:
+        self.apply_theme(force=False)
+        if not self._loaded:
+            return
+        payload = self.build_state_payload()
+        self._eval_js_async(f"window.__BOARD__ && window.__BOARD__.setState({json.dumps(payload)})")
+
+    def _fetch_detail_sync(self, aid: str) -> dict[str, Any]:
+        done = threading.Event()
+        holder: dict[str, Any] = {}
+
+        def _on_loaded(detail: dict[str, Any]) -> None:
+            holder["detail"] = detail
+            done.set()
+
+        self.service.fetch_detail_async(aid, _on_loaded)
+        done.wait(timeout=15.0)
+        detail = holder.get("detail") or {}
+        text = str(detail.get("text", "") or "").strip()
+        images = list(detail.get("images") or [])
+        image_paths = list(detail.get("image_paths") or [])
+        resources = list(detail.get("resources") or [])
+
+        for x in self.store.state.assignments:
+            if x.get("id") == aid:
+                x["content"] = text
+                x["images"] = images
+                x["resources"] = resources
+                break
+
+        return self._to_cached_detail_payload(text, image_paths, resources)
+
+    def _get_resources_for_aid(self, aid: str) -> list[dict[str, Any]]:
+        for x in self.store.state.assignments:
+            if x.get("id") == aid:
+                res = list(x.get("resources") or [])
+                if res:
+                    return res
+        cached = self.store.state.details_cache.get(aid)
+        if isinstance(cached, dict):
+            return list(cached.get("resources") or [])
+        return []
+
+    def _open_resource_sync(self, aid: str, idx: int) -> dict[str, Any]:
+        resources = self._get_resources_for_aid(aid)
+        if idx < 0 or idx >= len(resources):
+            return {"ok": False, "error": "附件不存在"}
+        resource = resources[idx]
+        done = threading.Event()
+        res_holder: dict[str, Any] = {}
+
+        def _done(path: Path | None, err: str | None) -> None:
+            res_holder["path"] = path
+            res_holder["err"] = err
+            done.set()
+
+        self.service.download_resource_async(resource, None, _done)
+        done.wait(timeout=60.0)
+        err = res_holder.get("err")
+        path = res_holder.get("path")
+        if err or path is None:
+            return {"ok": False, "error": str(err or "下载超时")}
+        try:
+            os.startfile(str(path))
+            return {"ok": True, "name": path.name}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def _ask_save_path(self, filename: str) -> str | None:
+        form = self._form
+        if form is None:
+            return None
+        downloads_dir = Path.home() / "Downloads"
+        init_dir = str(downloads_dir if downloads_dir.exists() else Path.home())
+        ext = Path(filename).suffix
+        result_box: dict[str, str | None] = {"path": None}
+
+        def _dialog() -> None:
+            import System.Windows.Forms as WinForms
+
+            dlg = WinForms.SaveFileDialog()
+            dlg.Title = "保存附件"
+            dlg.InitialDirectory = init_dir
+            dlg.FileName = filename
+            if ext:
+                dlg.DefaultExt = ext.lstrip(".")
+            dlg.Filter = "所有文件 (*.*)|*.*"
+            if dlg.ShowDialog(form) == WinForms.DialogResult.OK:
+                result_box["path"] = str(dlg.FileName)
+
+        self._invoke_ui(_dialog, wait=True)
+        return result_box["path"]
+
+    def _download_resource_sync(self, aid: str, idx: int) -> dict[str, Any]:
+        resources = self._get_resources_for_aid(aid)
+        if idx < 0 or idx >= len(resources):
+            return {"ok": False, "error": "附件不存在"}
+        resource = resources[idx]
+        name = str(resource.get("name", "attachment") or "attachment")
+        dest = self._ask_save_path(name)
+        if not dest:
+            return {"cancelled": True}
+
+        done = threading.Event()
+        res_holder: dict[str, Any] = {}
+
+        def _done(path: Path | None, err: str | None) -> None:
+            res_holder["path"] = path
+            res_holder["err"] = err
+            done.set()
+
+        self.service.download_resource_async(resource, Path(dest), _done)
+        done.wait(timeout=90.0)
+        err = res_holder.get("err")
+        path = res_holder.get("path")
+        if err or path is None:
+            return {"ok": False, "error": str(err or "下载超时")}
+        return {"ok": True, "name": path.name}
+
+    def show(self, focus_id: str | None = None) -> None:
+        if focus_id is not None:
+            self.expanded_id = focus_id
+        self.ensure_native_setup()
+        was_visible = self.visible
+        self.visible = True
+
+        def _show_ui() -> None:
+            if self._form is None:
+                return
+            if not was_visible:
+                self._restore_geometry_on_ui()
+            self._apply_chrome_on_ui(force=True)
+            self._form.Show()
+            hwnd = get_form_hwnd(self._form)
+            enforce_no_taskbar_button(hwnd)
+            force_foreground(hwnd)
+            try:
+                self._form.Activate()
+            except Exception:
+                pass
+
+        self._invoke_ui(_show_ui)
+        if self._loaded:
+            payload = self.build_state_payload(focus_id=focus_id)
+            self._eval_js_async(
+                f"window.__BOARD__ && window.__BOARD__.setState({json.dumps(payload)})"
+            )
+
+    def minimize(self) -> None:
+        self.hide()
+
+    def hide(self) -> None:
+        self.visible = False
+
+        def _hide_ui() -> None:
+            if self._form is not None:
+                try:
+                    # Capture latest bounds cleanly before hiding
+                    bx, by, bw, bh = get_window_bounds(self._form)
+                    if bw >= self.MIN_WIDTH and bh >= self.MIN_HEIGHT:
+                        self._on_bounds_commit(bx, by, bw, bh)
+                except Exception:
+                    pass
+                try:
+                    self._form.Hide()
+                except Exception:
+                    pass
+
+        self._invoke_ui(_hide_ui)
+
+    def toggle(self) -> None:
+        if self.visible:
+            self.hide()
+        else:
+            self.show()
+
+    def force_close(self) -> None:
+        self._allow_close = True
+        try:
+            self._win.destroy()
+        except Exception:
+            pass

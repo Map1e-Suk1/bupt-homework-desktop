@@ -1,0 +1,25 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# User runtime data & caches (NEVER commit auth tokens or personal config)
+data/
+
+# Build & packaging outputs
+build/
+dist/
+
+# Python caches & logs
+__pycache__/
+*.py[cod]
+*$py.class
+*.tmp
+*.log
+.pytest_cache/
+
+# IDE & OS clutter
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

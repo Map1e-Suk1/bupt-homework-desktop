@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    body {
+      font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+      width: 300px;
+      margin: 0;
+      padding: 14px;
+      background: #f8fafc;
+      color: #1e293b;
+      font-size: 13px;
+    }
+    h1 {
+      font-size: 15px;
+      margin: 0 0 10px 0;
+      color: #0f172a;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+    .row:last-child {
+      margin-bottom: 0;
+    }
+    .badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge.ok {
+      background: #dcfce7;
+      color: #166534;
+    }
+    .badge.off {
+      background: #fee2e2;
+      color: #991b1b;
+    }
+    .muted {
+      color: #64748b;
+      font-size: 12px;
+      word-break: break-all;
+    }
+    .btns {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    button {
+      flex: 1;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 10px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .primary {
+      background: #2563eb;
+      color: #ffffff;
+    }
+    .secondary {
+      background: #e2e8f0;
+      color: #1e293b;
+    }
+    .input-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    input {
+      flex: 1;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+    }
+    #msg {
+      min-height: 16px;
+      font-size: 12px;
+      color: #2563eb;
+    }
+  </style>
+</head>
+<body>
+  <h1>BUPT 云邮作业同步助手</h1>
+  <div class="card">
+    <div class="row">
+      <span>桌面端状态</span>
+      <span id="desktopBadge" class="badge off">检测中...</span>
+    </div>
+    <div class="row">
+      <span>最近同步</span>
+      <span id="lastSync" class="muted">尚未同步</span>
+    </div>
+  </div>
+
+  <div class="btns">
+    <button id="openUcloudBtn" class="primary">打开云邮同步</button>
+    <button id="renewBtn" class="secondary">后台静默续期</button>
+  </div>
+
+  <div class="card">
+    <div class="muted">桌面端地址</div>
+    <div class="input-row">
+      <input id="desktopUrlInput" type="text" placeholder="http://127.0.0.1:28765" />
+      <button id="saveUrlBtn" class="secondary" style="flex: 0 0 auto;">保存</button>
+    </div>
+  </div>
+
+  <div id="msg"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

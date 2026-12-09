@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>设置 - 云邮作业看板</title>
+  <link rel="stylesheet" href="/common.css" />
+</head>
+<body>
+  <div class="resize-edge edge-n" data-edge="top"></div>
+  <div class="resize-edge edge-s" data-edge="bottom"></div>
+  <div class="resize-edge edge-w" data-edge="left"></div>
+  <div class="resize-edge edge-e" data-edge="right"></div>
+  <div class="resize-edge edge-nw" data-edge="top-left"></div>
+  <div class="resize-edge edge-ne" data-edge="top-right"></div>
+  <div class="resize-edge edge-sw" data-edge="bottom-left"></div>
+  <div class="resize-edge edge-se" data-edge="bottom-right"></div>
+
+  <div class="app-shell">
+    <header class="app-header" id="settings-header">
+      <div class="header-left">
+        <div class="title-row">
+          <h1 class="app-title">设置</h1>
+        </div>
+        <div class="app-subtitle">自定义外观主题、提醒规则与同步方式</div>
+      </div>
+      <div class="header-actions">
+        <button class="btn btn-icon close" id="close-btn" type="button" title="关闭" aria-label="关闭">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="7" y1="7" x2="17" y2="17"></line>
+            <line x1="17" y1="7" x2="7" y2="17"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="scroll-area" id="settings-scroll">
+      <div class="section-title">外观与主题</div>
+      <div class="settings-card">
+        <div class="field-label" id="theme-caption">界面及托盘右键菜单配色</div>
+        <div class="segmented" id="theme-seg">
+          <button type="button" class="seg-btn" data-theme-val="system">跟随系统</button>
+          <button type="button" class="seg-btn" data-theme-val="light">浅色</button>
+          <button type="button" class="seg-btn" data-theme-val="dark">深色</button>
+        </div>
+
+        <div class="row-sep"></div>
+        <div class="row-between">
+          <span class="field-label">看板不透明度</span>
+          <div class="slider-wrap">
+            <span class="slider-val" id="opacity-val">98%</span>
+            <input type="range" class="rect-slider" id="opacity-slider" min="40" max="100" step="1" value="98" />
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="reset-pos-btn">重置位置与高度</button>
+        </div>
+      </div>
+
+      <div class="section-title">启动与交互</div>
+      <div class="settings-card">
+        <div class="row-between">
+          <div>
+            <div class="field-label">开机自动启动</div>
+            <div class="field-desc">随 Windows 静默启动到系统托盘，无控制台黑框</div>
+          </div>
+          <button type="button" class="toggle-btn" id="tog-autostart" role="switch" aria-checked="false"><span class="toggle-knob"></span></button>
+        </div>
+        <div class="row-sep"></div>
+        <div class="row-between">
+          <div>
+            <div class="field-label">启动时展开作业看板</div>
+            <div class="field-desc">开启软件后自动显示主看板浮窗</div>
+          </div>
+          <button type="button" class="toggle-btn" id="tog-visible-start" role="switch" aria-checked="true"><span class="toggle-knob"></span></button>
+        </div>
+        <div class="row-sep"></div>
+        <div class="row-between">
+          <div>
+            <div class="field-label">看板默认置顶</div>
+            <div class="field-desc">使作业看板保持在其他窗口之上（也可在看板右上角一键切换）</div>
+          </div>
+          <button type="button" class="toggle-btn" id="tog-topmost" role="switch" aria-checked="false"><span class="toggle-knob"></span></button>
+        </div>
+        <div class="row-sep"></div>
+        <div class="row-between">
+          <div>
+            <div class="field-label">全局快捷键 Ctrl + Alt + H</div>
+            <div class="field-desc">任意界面按下快捷键快速呼出或收起作业看板</div>
+          </div>
+          <button type="button" class="toggle-btn" id="tog-hotkey" role="switch" aria-checked="true"><span class="toggle-knob"></span></button>
+        </div>
+      </div>
+
+      <div class="section-title">临近提醒与同步</div>
+      <div class="settings-card">
+        <div class="row-between">
+          <div>
+            <div class="field-label">新作业发布弹窗提醒</div>
+            <div class="field-desc">检测到新增待办作业时推送 Windows 桌面通知</div>
+          </div>
+          <button type="button" class="toggle-btn" id="tog-new-hw" role="switch" aria-checked="true"><span class="toggle-knob"></span></button>
+        </div>
+        <div class="row-sep"></div>
+        <div>
+          <div class="field-label">提前提醒时间节点（逗号分隔，支持 d / h / m）</div>
+          <input type="text" class="text-input" id="reminder-input" placeholder="例如：48h, 24h, 6h, 1h" />
+          <div class="field-desc" style="margin-top:4px;">示例：48h, 24h, 6h, 1h（分别在截止前 2 天、1 天、6 小时、1 小时推送一次）</div>
+        </div>
+        <div class="row-sep"></div>
+        <div class="row-between">
+          <div>
+            <div class="field-label">统一认证过期弹窗提醒</div>
+            <div class="field-desc">登录失效且未能自动续期时推送提醒</div>
+          </div>
+          <button type="button" class="toggle-btn" id="tog-cas" role="switch" aria-checked="true"><span class="toggle-knob"></span></button>
+        </div>
+        <div class="row-sep"></div>
+        <div class="row-between">
+          <div>
+            <div class="field-label">直连云邮（绕过系统代理）</div>
+            <div class="field-desc">校园网直连遇到代理报错时可开启此项</div>
+          </div>
+          <button type="button" class="toggle-btn" id="tog-noproxy" role="switch" aria-checked="false"><span class="toggle-knob"></span></button>
+        </div>
+        <div class="row-sep"></div>
+        <div>
+          <div class="row-between">
+            <div>
+              <div class="field-label">后台自动刷新间隔（分钟）</div>
+              <div class="field-desc">可直接输入任意整数分钟（1–1440），或点击快捷预设</div>
+            </div>
+          </div>
+          <input type="number" min="1" max="1440" class="text-input" id="poll-input" />
+          <div class="chip-row" id="poll-chips">
+            <button type="button" class="chip-btn" data-min="1">1 分钟</button>
+            <button type="button" class="chip-btn" data-min="5">5 分钟</button>
+            <button type="button" class="chip-btn" data-min="10">10 分钟</button>
+            <button type="button" class="chip-btn" data-min="15">15 分钟</button>
+            <button type="button" class="chip-btn" data-min="30">30 分钟</button>
+            <button type="button" class="chip-btn" data-min="60">60 分钟</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-title">Firefox 登录态与同步</div>
+      <div class="settings-card">
+        <div class="row-between">
+          <div style="flex:1;min-width:0;">
+            <div class="field-label" id="sync-status-line">同步状态：检查中...</div>
+            <div class="field-desc">打开 Firefox 并保持云邮后台标签页或重新登录，扩展会自动续期同步</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="open-ucloud-btn">打开云邮</button>
+        </div>
+        <div id="form-err" class="field-desc" style="color:var(--banner-err-fg);margin-top:8px;display:none;"></div>
+      </div>
+    </main>
+
+    <footer class="app-footer">
+      <div></div>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-ghost" id="cancel-btn">取消</button>
+        <button type="button" class="btn btn-primary" id="save-btn">保存设置</button>
+      </div>
+    </footer>
+  </div>
+
+  <script src="/settings.js"></script>
+</body>
+</html>

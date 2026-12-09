@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>云邮作业看板</title>
+  <link rel="stylesheet" href="/common.css" />
+</head>
+<body>
+  <div class="resize-edge edge-n" data-edge="top"></div>
+  <div class="resize-edge edge-s" data-edge="bottom"></div>
+  <div class="resize-edge edge-w" data-edge="left"></div>
+  <div class="resize-edge edge-e" data-edge="right"></div>
+  <div class="resize-edge edge-nw" data-edge="top-left"></div>
+  <div class="resize-edge edge-ne" data-edge="top-right"></div>
+  <div class="resize-edge edge-sw" data-edge="bottom-left"></div>
+  <div class="resize-edge edge-se" data-edge="bottom-right"></div>
+
+  <div class="app-shell">
+    <header class="app-header" id="board-header">
+      <div class="header-left">
+        <div class="title-row">
+          <h1 class="app-title">云邮作业看板</h1>
+          <span class="status-badge" id="status-badge">等待同步</span>
+        </div>
+        <div class="app-subtitle" id="subtitle-text">等待同步...</div>
+      </div>
+      <div class="header-actions" id="header-actions">
+        <button class="btn btn-pin" id="pin-btn" type="button">置顶</button>
+        <button class="btn btn-icon" id="min-btn" type="button" title="最小化到托盘" aria-label="最小化">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="7" y1="12" x2="17" y2="12"></line>
+          </svg>
+        </button>
+        <button class="btn btn-icon close" id="close-btn" type="button" title="隐藏到托盘" aria-label="关闭">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="7" y1="7" x2="17" y2="17"></line>
+            <line x1="17" y1="7" x2="7" y2="17"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="auth-banner hidden" id="auth-banner">
+      <span id="banner-text"></span>
+      <button class="btn btn-sm" id="banner-btn" type="button">打开云邮</button>
+    </div>
+
+    <main class="scroll-area" id="scroll-area">
+      <div id="cards-root"></div>
+    </main>
+
+    <footer class="app-footer">
+      <div class="footer-left">
+        <button class="btn btn-primary" id="open-ucloud-btn" type="button">打开云邮</button>
+        <button class="btn btn-neutral" id="refresh-btn" type="button">刷新作业</button>
+      </div>
+      <button class="btn btn-ghost" id="settings-btn" type="button">设置</button>
+    </footer>
+    <div class="bottom-grip-bar" data-edge="bottom">
+      <div class="bottom-grip-pill"></div>
+    </div>
+  </div>
+
+  <script src="/board.js"></script>
+</body>
+</html>
