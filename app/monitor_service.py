@@ -191,6 +191,35 @@ class MonitorService:
             self.store.save_state()
             self.on_state_updated()
 
+    def submit_assignment_async(
+        self,
+        aid: str,
+        content: str,
+        file_paths: list[Path],
+        *,
+        on_progress: Callable[[str], None] | None = None,
+        on_done: Callable[[bool, str], None],
+    ) -> None:
+        def _worker() -> None:
+            try:
+                self.client.submit_assignment_with_files(
+                    aid,
+                    content,
+                    file_paths,
+                    on_progress=on_progress,
+                )
+                self.store.state.details_cache.pop(aid, None)
+                self.refresh_now()
+                on_done(True, "作业提交成功")
+            except AuthExpiredError:
+                self.store.mark_auth_expired(request_renew=True)
+                self.on_state_updated()
+                on_done(False, "登录凭证已过期，请先在浏览器重新登录云邮")
+            except Exception as exc:
+                on_done(False, str(exc))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def fetch_detail_async(self, aid: str, callback: Callable[[dict[str, Any]], None]) -> None:
         def _worker() -> None:
             try:

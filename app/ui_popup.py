@@ -63,6 +63,20 @@ def _format_short_error(err: str) -> str:
     return err
 
 
+def _format_file_size(size: int) -> str:
+    value = float(max(0, int(size or 0)))
+    if value < 1024:
+        return f"{int(value)} B"
+    value /= 1024.0
+    if value < 1024:
+        return f"{value:.1f} KB"
+    value /= 1024.0
+    if value < 1024:
+        return f"{value:.1f} MB"
+    value /= 1024.0
+    return f"{value:.1f} GB"
+
+
 class _BoardJsApi:
     """JS-to-Python bridge for the WebView2 homework board.
 
@@ -121,6 +135,16 @@ class _BoardJsApi:
 
     def download_resource(self, aid: str, idx: int) -> dict[str, Any]:
         return self._owner._download_resource_sync(str(aid), int(idx))
+
+    def pick_submission_files(self) -> dict[str, Any]:
+        return self._owner._pick_submission_files_sync()
+
+    def submit_assignment(self, aid: str, content: str, file_paths: list[str]) -> dict[str, Any]:
+        try:
+            paths = [Path(str(p)) for p in (file_paths or []) if str(p).strip()]
+            return self._owner._submit_assignment_sync(str(aid), str(content or ""), paths)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
 
 class TrayPopupWindow:
@@ -532,6 +556,79 @@ class TrayPopupWindow:
         if err or path is None:
             return {"ok": False, "error": str(err or "下载超时")}
         return {"ok": True, "name": path.name}
+
+    def _pick_submission_files_sync(self) -> dict[str, Any]:
+        form = self._form
+        if form is None:
+            return {"cancelled": True}
+        result: dict[str, Any] = {"cancelled": True}
+
+        def _dialog() -> None:
+            import System.Windows.Forms as WinForms
+
+            dlg = WinForms.OpenFileDialog()
+            dlg.Title = "选择作业附件"
+            dlg.Filter = "所有文件 (*.*)|*.*"
+            dlg.Multiselect = True
+            if dlg.ShowDialog(form) != WinForms.DialogResult.OK:
+                return
+            files: list[dict[str, Any]] = []
+            for raw in dlg.FileNames:
+                path = Path(str(raw))
+                try:
+                    size = int(path.stat().st_size)
+                except OSError:
+                    size = 0
+                files.append(
+                    {
+                        "path": str(path),
+                        "name": path.name,
+                        "size": size,
+                        "sizeText": _format_file_size(size),
+                    }
+                )
+            result.clear()
+            result.update({"ok": True, "files": files})
+
+        self._invoke_ui(_dialog, wait=True)
+        return result
+
+    def _push_submit_progress(self, aid: str, message: str) -> None:
+        script = (
+            "window.__BOARD__ && window.__BOARD__.setSubmitProgress("
+            f"{json.dumps(str(aid))}, {json.dumps(str(message))})"
+        )
+        self._safe_eval_js(script)
+
+    def _submit_assignment_sync(
+        self,
+        aid: str,
+        content: str,
+        file_paths: list[Path],
+    ) -> dict[str, Any]:
+        done = threading.Event()
+        holder: dict[str, Any] = {}
+
+        def _on_progress(message: str) -> None:
+            self._push_submit_progress(aid, message)
+
+        def _on_done(ok: bool, message: str) -> None:
+            holder["ok"] = ok
+            holder["message"] = message
+            done.set()
+
+        self.service.submit_assignment_async(
+            aid,
+            content,
+            file_paths,
+            on_progress=_on_progress,
+            on_done=_on_done,
+        )
+        if not done.wait(timeout=240.0):
+            return {"ok": False, "error": "提交超时，请检查网络后重试"}
+        if holder.get("ok"):
+            return {"ok": True, "message": str(holder.get("message") or "作业提交成功")}
+        return {"ok": False, "error": str(holder.get("message") or "作业提交失败")}
 
     def show(self, focus_id: str | None = None) -> None:
         if focus_id is not None:

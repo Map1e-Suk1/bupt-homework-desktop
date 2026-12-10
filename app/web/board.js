@@ -6,6 +6,7 @@
   let lastListSignature = "";
   const detailCache = new Map();
   const loadingIds = new Set();
+  const submissionDrafts = new Map();
 
   function updateScale() {
     const w = Math.max(240, window.innerWidth || 340);
@@ -133,6 +134,330 @@
       "|" +
       state.assignments.map((a) => `${a.id}:${a.course}:${a.title}:${a.deadline}`).join(";")
     );
+  }
+
+  function getSubmissionDraft(aid) {
+    let draft = submissionDrafts.get(aid);
+    if (!draft) {
+      draft = {
+        open: false,
+        text: "",
+        files: [],
+        confirming: false,
+        submitting: false,
+        status: "",
+        statusType: "",
+      };
+      submissionDrafts.set(aid, draft);
+    }
+    return draft;
+  }
+
+  function findAssignment(aid) {
+    if (!currentState || !Array.isArray(currentState.assignments)) return null;
+    return currentState.assignments.find((a) => a.id === aid) || null;
+  }
+
+  function formatFileSize(bytes) {
+    let value = Number(bytes);
+    if (!Number.isFinite(value) || value < 0) value = 0;
+    if (value < 1024) return `${Math.round(value)} B`;
+    value /= 1024;
+    if (value < 1024) return `${value.toFixed(1)} KB`;
+    value /= 1024;
+    if (value < 1024) return `${value.toFixed(1)} MB`;
+    value /= 1024;
+    return `${value.toFixed(1)} GB`;
+  }
+
+  let boardToastTimer = 0;
+  function showBoardToast(message) {
+    let toast = document.getElementById("board-toast");
+    if (!toast) {
+      toast = document.createElement("div");
+      toast.id = "board-toast";
+      toast.className = "board-toast";
+      document.querySelector(".app-shell").appendChild(toast);
+    }
+    toast.textContent = message;
+    toast.classList.add("show");
+    window.clearTimeout(boardToastTimer);
+    boardToastTimer = window.setTimeout(() => {
+      toast.classList.remove("show");
+    }, 3200);
+  }
+
+  function normalizePickedFile(raw) {
+    if (!raw) return null;
+    const path = String(raw.path || "").trim();
+    if (!path) return null;
+    const name = String(raw.name || path.split(/[\\/]/).pop() || "附件");
+    const size = Number(raw.size);
+    return {
+      path,
+      name,
+      size: Number.isFinite(size) ? size : 0,
+      sizeText: String(raw.sizeText || formatFileSize(size)),
+    };
+  }
+
+  function refreshSubmissionPanel(aid) {
+    const box = document.querySelector(`.card[data-aid="${CSS.escape(aid)}"] .detail-box`);
+    if (!box) return;
+    const rendered = buildSubmissionPanel(aid);
+    const old = box.querySelector(".submit-panel");
+    if (old) {
+      old.replaceWith(rendered);
+    } else {
+      box.appendChild(rendered);
+    }
+  }
+
+  function buildSubmissionPanel(aid) {
+    const draft = getSubmissionDraft(aid);
+    const panel = document.createElement("div");
+    panel.className = "submit-panel";
+    panel.setAttribute("data-aid", aid);
+    panel.addEventListener("click", (e) => e.stopPropagation());
+    panel.addEventListener("mousedown", (e) => e.stopPropagation());
+
+    if (!draft.open) {
+      panel.hidden = true;
+      return panel;
+    }
+
+    const textarea = document.createElement("textarea");
+    textarea.className = "submit-textarea";
+    textarea.placeholder = "填写作答内容（可选，也可仅上传附件）";
+    textarea.value = draft.text;
+    textarea.disabled = draft.submitting;
+    textarea.addEventListener("click", (e) => e.stopPropagation());
+    textarea.addEventListener("mousedown", (e) => e.stopPropagation());
+    textarea.addEventListener("input", () => {
+      draft.text = textarea.value;
+    });
+    panel.appendChild(textarea);
+
+    const attachRow = document.createElement("div");
+    attachRow.className = "submit-attach-row";
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "btn btn-ghost btn-sm";
+    addBtn.textContent = "+ 添加附件";
+    addBtn.disabled = draft.submitting;
+    addBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (draft.submitting) return;
+      draft.text = textarea.value;
+      addBtn.disabled = true;
+      try {
+        const result = await window.pywebview?.api?.pick_submission_files();
+        if (result && result.ok && Array.isArray(result.files)) {
+          const seen = new Set(draft.files.map((f) => f.path));
+          result.files.forEach((raw) => {
+            const file = normalizePickedFile(raw);
+            if (file && !seen.has(file.path)) {
+              seen.add(file.path);
+              draft.files.push(file);
+            }
+          });
+        }
+      } catch (err) {
+        draft.status = `选择附件失败：${err && err.message ? err.message : err}`;
+        draft.statusType = "error";
+      } finally {
+        addBtn.disabled = false;
+        if (draft.open) refreshSubmissionPanel(aid);
+      }
+    });
+
+    const count = document.createElement("span");
+    count.className = "submit-attach-count";
+    count.textContent = `已选 ${draft.files.length} 个附件`;
+
+    attachRow.appendChild(addBtn);
+    attachRow.appendChild(count);
+    panel.appendChild(attachRow);
+
+    if (draft.files.length) {
+      const fileList = document.createElement("div");
+      fileList.className = "submit-file-list";
+      draft.files.forEach((file, idx) => {
+        const row = document.createElement("div");
+        row.className = "submit-file-item";
+
+        const name = document.createElement("span");
+        name.className = "submit-file-name";
+        name.textContent = file.name;
+        name.title = file.path;
+
+        const size = document.createElement("span");
+        size.className = "submit-file-size";
+        size.textContent = file.sizeText || formatFileSize(file.size);
+
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "submit-file-remove";
+        removeBtn.setAttribute("aria-label", `移除附件 ${file.name}`);
+        removeBtn.textContent = "×";
+        removeBtn.disabled = draft.submitting;
+        removeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (draft.submitting) return;
+          draft.text = textarea.value;
+          draft.files.splice(idx, 1);
+          refreshSubmissionPanel(aid);
+        });
+
+        row.appendChild(name);
+        row.appendChild(size);
+        row.appendChild(removeBtn);
+        fileList.appendChild(row);
+      });
+      panel.appendChild(fileList);
+    }
+
+    const status = document.createElement("div");
+    status.className = "submit-status" + (draft.statusType ? ` ${draft.statusType}` : "");
+    status.textContent = draft.status || "";
+    panel.appendChild(status);
+
+    if (draft.confirming && !draft.submitting) {
+      const confirmBar = document.createElement("div");
+      confirmBar.className = "submit-confirm";
+
+      const confirmText = document.createElement("div");
+      confirmText.className = "submit-confirm-text";
+      const assignment = findAssignment(aid);
+      const title = (assignment && assignment.title) || "该作业";
+      confirmText.textContent = `确认向云邮提交「${title}」（含 ${draft.files.length} 个附件）？`;
+
+      const confirmActions = document.createElement("div");
+      confirmActions.className = "submit-confirm-actions";
+
+      const backBtn = document.createElement("button");
+      backBtn.type = "button";
+      backBtn.className = "btn btn-ghost btn-sm";
+      backBtn.textContent = "返回修改";
+      backBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        draft.confirming = false;
+        draft.status = "";
+        draft.statusType = "";
+        refreshSubmissionPanel(aid);
+      });
+
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "btn btn-primary btn-sm";
+      confirmBtn.textContent = "确认提交";
+      confirmBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void performSubmission(aid);
+      });
+
+      confirmActions.appendChild(backBtn);
+      confirmActions.appendChild(confirmBtn);
+      confirmBar.appendChild(confirmText);
+      confirmBar.appendChild(confirmActions);
+      panel.appendChild(confirmBar);
+    } else {
+      const actions = document.createElement("div");
+      actions.className = "submit-actions";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-ghost btn-sm";
+      cancelBtn.textContent = "取消";
+      cancelBtn.disabled = draft.submitting;
+      cancelBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (draft.submitting) return;
+        draft.text = textarea.value;
+        draft.open = false;
+        draft.confirming = false;
+        draft.status = "";
+        draft.statusType = "";
+        refreshSubmissionPanel(aid);
+      });
+
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "button";
+      submitBtn.className = "btn btn-primary btn-sm";
+      submitBtn.textContent = "提交作业";
+      submitBtn.disabled = draft.submitting;
+      submitBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (draft.submitting) return;
+        draft.text = textarea.value;
+        if (!draft.text.trim() && !draft.files.length) {
+          draft.status = "请填写作答内容或至少添加一个附件";
+          draft.statusType = "error";
+          refreshSubmissionPanel(aid);
+          return;
+        }
+        draft.confirming = true;
+        draft.status = "";
+        draft.statusType = "";
+        refreshSubmissionPanel(aid);
+      });
+
+      actions.appendChild(cancelBtn);
+      actions.appendChild(submitBtn);
+      panel.appendChild(actions);
+    }
+
+    return panel;
+  }
+
+  async function performSubmission(aid) {
+    const draft = getSubmissionDraft(aid);
+    if (draft.submitting) return;
+
+    const box = document.querySelector(`.card[data-aid="${CSS.escape(aid)}"] .detail-box`);
+    const textarea = box ? box.querySelector(".submit-textarea") : null;
+    if (textarea) draft.text = textarea.value;
+
+    if (!draft.text.trim() && !draft.files.length) {
+      draft.confirming = false;
+      draft.status = "请填写作答内容或至少添加一个附件";
+      draft.statusType = "error";
+      refreshSubmissionPanel(aid);
+      return;
+    }
+
+    draft.confirming = false;
+    draft.submitting = true;
+    draft.status = "正在提交作业...";
+    draft.statusType = "progress";
+    refreshSubmissionPanel(aid);
+
+    try {
+      const result = await window.pywebview?.api?.submit_assignment(
+        aid,
+        draft.text,
+        draft.files.map((f) => f.path)
+      );
+      if (result && result.ok) {
+        submissionDrafts.delete(aid);
+        showBoardToast(result.message || "作业提交成功");
+        const currentBox = document.querySelector(
+          `.card[data-aid="${CSS.escape(aid)}"] .detail-box`
+        );
+        if (currentBox) renderDetailInner(aid, currentBox);
+      } else {
+        draft.submitting = false;
+        draft.status = `提交失败：${(result && result.error) || "未知错误"}`;
+        draft.statusType = "error";
+        refreshSubmissionPanel(aid);
+      }
+    } catch (err) {
+      draft.submitting = false;
+      draft.status = `提交失败：${err && err.message ? err.message : err}`;
+      draft.statusType = "error";
+      refreshSubmissionPanel(aid);
+    }
   }
 
   function renderDetailInner(aid, detailBox) {
@@ -265,16 +590,22 @@
 
     const actRow = document.createElement("div");
     actRow.className = "detail-actions";
-    const openBtn = document.createElement("button");
-    openBtn.type = "button";
-    openBtn.className = "btn btn-primary btn-sm";
-    openBtn.textContent = "打开云邮";
-    openBtn.addEventListener("click", (e) => {
+    const submitBtn = document.createElement("button");
+    submitBtn.type = "button";
+    submitBtn.className = "btn btn-primary btn-sm";
+    submitBtn.textContent = "交作业";
+    submitBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      window.pywebview?.api?.open_ucloud();
+      const draft = getSubmissionDraft(aid);
+      draft.open = !draft.open;
+      draft.confirming = false;
+      draft.status = "";
+      draft.statusType = "";
+      refreshSubmissionPanel(aid);
     });
-    actRow.appendChild(openBtn);
+    actRow.appendChild(submitBtn);
     detailBox.appendChild(actRow);
+    detailBox.appendChild(buildSubmissionPanel(aid));
   }
 
   async function ensureDetailLoaded(aid) {
@@ -335,6 +666,13 @@
     const scrollArea = document.getElementById("scroll-area");
     const prevScrollTop = scrollArea.scrollTop;
     lastListSignature = sig;
+
+    const activeIds = new Set(state.assignments.map((a) => a.id));
+    submissionDrafts.forEach((draft, aid) => {
+      if (!activeIds.has(aid) && !draft.submitting) {
+        submissionDrafts.delete(aid);
+      }
+    });
 
     const root = document.getElementById("cards-root");
     root.innerHTML = "";
@@ -449,6 +787,21 @@
     },
     focusAssignment(aid) {
       setExpanded(aid, { scrollIntoView: true });
+    },
+    setSubmitProgress(aid, message) {
+      const key = String(aid);
+      const draft = submissionDrafts.get(key);
+      if (!draft) return;
+      draft.status = String(message || "");
+      draft.statusType = "progress";
+      const panel = document.querySelector(
+        `.card[data-aid="${CSS.escape(key)}"] .submit-panel`
+      );
+      const status = panel && panel.querySelector(".submit-status");
+      if (status) {
+        status.textContent = draft.status;
+        status.className = "submit-status progress";
+      }
     },
   };
 

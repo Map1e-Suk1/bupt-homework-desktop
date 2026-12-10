@@ -568,6 +568,197 @@ html, body {
   justify-content: flex-end;
 }
 
+/* Inline assignment submission panel */
+.submit-panel {
+  margin-top: calc(8px * var(--s));
+  padding-top: calc(8px * var(--s));
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--s));
+}
+
+.submit-panel[hidden] {
+  display: none;
+}
+
+.submit-textarea {
+  width: 100%;
+  min-height: calc(76px * var(--s));
+  max-height: calc(220px * var(--s));
+  padding: calc(6px * var(--s)) calc(8px * var(--s));
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: var(--font-family);
+  font-size: calc(12px * var(--s));
+  line-height: 1.5;
+  outline: none;
+  resize: vertical;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.submit-textarea:focus {
+  border-color: var(--accent);
+}
+.submit-textarea:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.submit-attach-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--s));
+}
+
+.submit-attach-count {
+  flex-shrink: 0;
+  font-size: calc(10.5px * var(--s));
+  color: var(--text-muted);
+}
+
+.submit-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--s));
+}
+
+.submit-file-item {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--s));
+  padding: calc(5px * var(--s)) calc(8px * var(--s));
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+}
+
+.submit-file-name {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(11px * var(--s));
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.submit-file-size {
+  flex-shrink: 0;
+  font-size: calc(10px * var(--s));
+  color: var(--text-muted);
+}
+
+.submit-file-remove {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(20px * var(--s));
+  height: calc(20px * var(--s));
+  padding: 0;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-family);
+  font-size: calc(14px * var(--s));
+  line-height: 1;
+  cursor: pointer;
+}
+.submit-file-remove:hover {
+  background: var(--close-hover-bg);
+  color: var(--close-hover-fg);
+}
+.submit-file-remove:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.submit-status {
+  font-size: calc(10.5px * var(--s));
+  line-height: 1.45;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+.submit-status:empty {
+  display: none;
+}
+.submit-status.progress {
+  color: var(--accent-text);
+}
+.submit-status.error {
+  color: var(--banner-err-fg);
+}
+.submit-status.success {
+  color: var(--status-ok-fg);
+}
+
+.submit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(6px * var(--s));
+}
+
+.submit-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--s));
+  padding: calc(7px * var(--s)) calc(8px * var(--s));
+  border: 1px solid var(--card-active-border);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+
+.submit-confirm-text {
+  font-size: calc(11px * var(--s));
+  line-height: 1.45;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.submit-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(6px * var(--s));
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Board-level transient success toast */
+.board-toast {
+  position: fixed;
+  top: calc(58px * var(--s));
+  left: 50%;
+  z-index: 100;
+  max-width: calc(100% - 24px * var(--s));
+  padding: calc(7px * var(--s)) calc(12px * var(--s));
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+  font-size: calc(11.5px * var(--s));
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  word-break: break-word;
+  box-shadow: 0 calc(4px * var(--s)) calc(14px * var(--s)) rgba(15, 23, 42, 0.16);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, calc(-6px * var(--s)));
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.board-toast.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
 .empty-state {
   text-align: center;
   padding: calc(48px * var(--s)) calc(16px * var(--s));

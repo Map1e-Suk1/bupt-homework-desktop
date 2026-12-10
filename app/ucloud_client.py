@@ -3,12 +3,13 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import mimetypes
 import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 import requests
@@ -20,6 +21,9 @@ UNDONE_ENDPOINT = "/ykt-site/site/student/undone"
 COURSE_LIST_ENDPOINT = "/ykt-site/site/list/student/history"
 COURSE_WORK_ENDPOINT = "/ykt-site/work/student/list"
 WORK_DETAIL_ENDPOINT = "/ykt-site/work/detail"
+PORTAL_BASIC = "Basic c3dvcmQ6c3dvcmRfc2VjcmV0"
+UPLOAD_ATTACHMENT_ENDPOINT = "/blade-source/resource/upload/biz"
+SUBMIT_WORK_ENDPOINT = "/ykt-site/work/submit"
 
 _TITLE_KEYS = ("activityName", "assignmentTitle", "name", "title")
 _COURSE_KEYS = (
@@ -270,6 +274,43 @@ class UcloudClient:
             raise AuthExpiredError(f"鉴权失败 (code={payload.get('code')})")
         return payload if isinstance(payload, dict) else {}
 
+    @staticmethod
+    def _submission_headers(auth: AuthData, *, json_body: bool = False) -> dict[str, str]:
+        """Headers for attachment upload / assignment submission.
+
+        The synced ``authorization`` is preferred; when it is absent but a
+        ``blade_auth`` token exists, fall back to the portal basic credential
+        used by the official Android client.
+        """
+        headers: dict[str, str] = {}
+        authorization = (auth.authorization or "").strip()
+        blade_auth = (auth.blade_auth or "").strip()
+        if not authorization and blade_auth:
+            authorization = PORTAL_BASIC
+        if authorization:
+            headers["authorization"] = authorization
+        if blade_auth:
+            headers["blade-auth"] = blade_auth
+        if not headers:
+            raise AuthExpiredError("尚未同步云邮登录凭证，请在 Firefox 中访问一次云邮。")
+        headers["Tenant-Id"] = "000000"
+        headers["Referer"] = "https://ucloud.bupt.edu.cn/"
+        headers["Accept"] = "application/json"
+        if json_body:
+            headers["Content-Type"] = "application/json;charset=UTF-8"
+        return headers
+
+    def _resolve_user_id(self, auth: AuthData) -> str:
+        user_id = (
+            auth.user_id
+            or infer_user_id_from_jwt(auth.blade_auth)
+            or infer_user_id_from_jwt(auth.authorization)
+        )
+        user_id = str(user_id or "").strip()
+        if not user_id:
+            raise AuthExpiredError("无法从当前凭证解析学号/userId，请在 Firefox 中重新同步。")
+        return user_id
+
     def _load_cached_course_map(self) -> tuple[dict[str, str], bool]:
         """Return (mapping, is_fresh)."""
         path = self.store.course_map_path
@@ -431,13 +472,7 @@ class UcloudClient:
     def fetch_undone_assignments(self) -> list[dict[str, Any]]:
         auth = self.store.auth
         headers = self._headers(auth)
-        user_id = (
-            auth.user_id
-            or infer_user_id_from_jwt(auth.blade_auth)
-            or infer_user_id_from_jwt(auth.authorization)
-        )
-        if not user_id:
-            raise AuthExpiredError("无法从当前凭证解析学号/userId，请在 Firefox 中重新同步。")
+        user_id = self._resolve_user_id(auth)
 
         session = self._session()
         resp = session.get(
@@ -498,6 +533,119 @@ class UcloudClient:
 
         normalized.sort(key=lambda x: (0, x["deadline"]) if x["deadline"] else (1, "9999"))
         return normalized
+
+    def upload_attachment(self, file_path: Path) -> dict[str, str]:
+        path = Path(file_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"附件不存在：{path}")
+
+        auth = self.store.auth
+        headers = self._submission_headers(auth)
+        user_id = self._resolve_user_id(auth)
+        mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        session = self._session()
+        try:
+            fh = path.open("rb")
+        except OSError as exc:
+            raise RuntimeError(f"附件无法读取：{path}") from exc
+        with fh:
+            resp = session.post(
+                f"{API_BASE}{UPLOAD_ATTACHMENT_ENDPOINT}",
+                headers=headers,
+                data={"userId": user_id, "bizType": "3"},
+                files={"file": (path.name, fh, mime_type)},
+                timeout=120,
+            )
+        payload = self._check_auth_response(resp)
+        if not payload.get("success", False) and payload.get("code") not in (0, 200):
+            raise RuntimeError(
+                str(payload.get("msg") or payload.get("message") or "附件上传失败")
+            )
+
+        raw_data = payload.get("data")
+        if isinstance(raw_data, dict):
+            raw_id = raw_data.get("resourceId")
+            if raw_id is None or not str(raw_id).strip():
+                raw_id = raw_data.get("id")
+            resource_id = "" if raw_id is None else str(raw_id).strip()
+        elif raw_data is None:
+            resource_id = ""
+        else:
+            resource_id = str(raw_data).strip()
+        if not resource_id:
+            raise RuntimeError("上传成功但未返回 resourceId")
+        return {"id": resource_id, "name": path.name}
+
+    def submit_assignment(
+        self,
+        assignment_id: str,
+        content: str,
+        attachment_ids: list[str],
+    ) -> dict[str, Any]:
+        aid = str(assignment_id or "").strip()
+        if not aid:
+            raise ValueError("作业 ID 不能为空")
+        ids = [str(x).strip() for x in (attachment_ids or []) if str(x).strip()]
+        text = content or ""
+        if not text.strip() and not ids:
+            raise ValueError("请填写作答内容或至少添加一个附件")
+
+        auth = self.store.auth
+        headers = self._submission_headers(auth, json_body=True)
+        user_id = self._resolve_user_id(auth)
+        body = {
+            "attachmentIds": ids,
+            "assignmentContent": text,
+            "assignmentId": aid,
+            "assignmentType": 0,
+            "userId": user_id,
+            "groupId": "",
+            "commitId": "",
+        }
+        session = self._session()
+        resp = session.post(
+            f"{API_BASE}{SUBMIT_WORK_ENDPOINT}",
+            headers=headers,
+            json=body,
+            timeout=120,
+        )
+        payload = self._check_auth_response(resp)
+        if not payload.get("success", True) and payload.get("code", 200) not in (0, 200):
+            raise RuntimeError(
+                str(payload.get("msg") or payload.get("message") or "作业提交失败")
+            )
+        return payload
+
+    def submit_assignment_with_files(
+        self,
+        assignment_id: str,
+        content: str,
+        file_paths: list[Path],
+        on_progress: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        text = content or ""
+        paths = [Path(p) for p in (file_paths or [])]
+        if not text.strip() and not paths:
+            raise ValueError("请填写作答内容或至少添加一个附件")
+        for path in paths:
+            if not path.is_file():
+                raise FileNotFoundError(f"附件不存在：{path}")
+
+        uploaded: list[dict[str, str]] = []
+        total = len(paths)
+        for idx, path in enumerate(paths, start=1):
+            if on_progress is not None:
+                on_progress(f"正在上传附件 ({idx}/{total})：{path.name}")
+            uploaded.append(self.upload_attachment(path))
+
+        if on_progress is not None:
+            on_progress("正在提交作业...")
+        payload = self.submit_assignment(
+            assignment_id,
+            text,
+            [item["id"] for item in uploaded],
+        )
+        return {"uploaded": uploaded, "response": payload}
 
     def download_image_cached(self, url: str) -> str | None:
         if not url:
