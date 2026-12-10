@@ -620,6 +620,29 @@ html, body {
   color: var(--text-muted);
 }
 
+.submit-dropzone {
+  padding: calc(7px * var(--s)) calc(10px * var(--s));
+  border: 1px dashed var(--input-border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: calc(10.5px * var(--s));
+  text-align: center;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.app-shell.file-dragging .submit-dropzone {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 700;
+}
+
+.card.drop-target {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
 .submit-file-list {
   display: flex;
   flex-direction: column;

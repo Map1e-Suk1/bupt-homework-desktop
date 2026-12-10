@@ -139,7 +139,7 @@ class HomeworkDesktopApp:
 
     def _on_tray_left_click(self) -> None:
         self.tray_menu.hide()
-        self.popup.toggle()
+        self.popup.show()
 
     def _on_tray_right_click(self, x: int, y: int) -> None:
         self.tray_menu.show_at(x, y)

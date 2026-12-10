@@ -573,6 +573,36 @@ class CoreTests(unittest.TestCase):
             self.assertTrue(done.wait(5.0), "普通异常回调超时")
             self.assertEqual(callback, {"ok": False, "message": "网络中断"})
 
+    def test_extract_dropped_files(self) -> None:
+        from app.ui_popup import extract_dropped_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            f1 = root / "report.pdf"
+            f1.write_bytes(b"a" * 2048)
+            sub = root / "folder"
+            sub.mkdir()
+            missing = root / "missing.txt"
+
+            event = {
+                "dataTransfer": {
+                    "files": [
+                        {"pywebviewFullPath": str(f1)},
+                        {"pywebviewFullPath": str(f1)},
+                        {"pywebviewFullPath": str(sub)},
+                        {"pywebviewFullPath": str(missing)},
+                        {"name": "no-path.txt"},
+                    ]
+                }
+            }
+            files, skipped_dirs = extract_dropped_files(event)
+            self.assertEqual(skipped_dirs, 1)
+            self.assertEqual(len(files), 1)
+            self.assertEqual(files[0]["path"], str(f1))
+            self.assertEqual(files[0]["name"], "report.pdf")
+            self.assertEqual(files[0]["size"], 2048)
+            self.assertEqual(files[0]["sizeText"], "2.0 KB")
+
 
 if __name__ == "__main__":
     unittest.main()

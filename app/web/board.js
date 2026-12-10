@@ -201,6 +201,115 @@
     };
   }
 
+  function appendFilesToDraft(aid, rawFiles, skippedDirs = 0) {
+    const draft = getSubmissionDraft(aid);
+    const seen = new Set(draft.files.map((f) => f.path));
+    let added = 0;
+    (Array.isArray(rawFiles) ? rawFiles : []).forEach((raw) => {
+      const file = normalizePickedFile(raw);
+      if (file && !seen.has(file.path)) {
+        seen.add(file.path);
+        draft.files.push(file);
+        added += 1;
+      }
+    });
+    if (skippedDirs > 0) {
+      draft.status = added
+        ? `已添加 ${added} 个附件（已忽略 ${skippedDirs} 个文件夹）`
+        : `已忽略 ${skippedDirs} 个文件夹，仅支持拖入文件`;
+      draft.statusType = added ? "" : "error";
+    } else if (added > 0 && draft.statusType === "error") {
+      draft.status = "";
+      draft.statusType = "";
+    }
+    return added;
+  }
+
+  let dragDepth = 0;
+  let lastDragHoverAid = null;
+
+  function isFileDragEvent(e) {
+    const types = e && e.dataTransfer && e.dataTransfer.types;
+    if (!types) return false;
+    return Array.from(types).includes("Files");
+  }
+
+  function clearFileDragVisuals() {
+    dragDepth = 0;
+    const shell = document.querySelector(".app-shell");
+    if (shell) shell.classList.remove("file-dragging");
+    document.querySelectorAll(".card.drop-target").forEach((el) => {
+      el.classList.remove("drop-target");
+    });
+  }
+
+  function updateDragHoverCard(target) {
+    const card = target && target.closest ? target.closest(".card[data-aid]") : null;
+    const aid = card ? card.getAttribute("data-aid") : null;
+    lastDragHoverAid = aid;
+    const hasOpenPanel = Boolean(document.querySelector(".submit-panel:not([hidden])"));
+    document.querySelectorAll(".card.drop-target").forEach((el) => {
+      if (hasOpenPanel || el !== card) el.classList.remove("drop-target");
+    });
+    if (!hasOpenPanel && card) {
+      card.classList.add("drop-target");
+    }
+  }
+
+  function bindFileDropHighlight() {
+    window.addEventListener("dragenter", (e) => {
+      if (!isFileDragEvent(e)) return;
+      e.preventDefault();
+      dragDepth += 1;
+      const shell = document.querySelector(".app-shell");
+      if (shell) shell.classList.add("file-dragging");
+      updateDragHoverCard(e.target);
+    });
+
+    window.addEventListener("dragover", (e) => {
+      if (!isFileDragEvent(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      const shell = document.querySelector(".app-shell");
+      if (shell) shell.classList.add("file-dragging");
+      updateDragHoverCard(e.target);
+    });
+
+    window.addEventListener("dragleave", (e) => {
+      if (!isFileDragEvent(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        clearFileDragVisuals();
+      }
+    });
+
+    window.addEventListener("drop", (e) => {
+      if (!isFileDragEvent(e)) return;
+      e.preventDefault();
+      updateDragHoverCard(e.target);
+      clearFileDragVisuals();
+    });
+
+    window.addEventListener("blur", clearFileDragVisuals);
+  }
+
+  function resolveDropTargetAid() {
+    if (expandedId) {
+      const expDraft = submissionDrafts.get(expandedId);
+      if (expDraft && expDraft.open) return expandedId;
+    }
+    for (const [aid, draft] of submissionDrafts.entries()) {
+      if (draft && draft.open) return aid;
+    }
+    if (lastDragHoverAid && findAssignment(lastDragHoverAid)) {
+      return lastDragHoverAid;
+    }
+    if (expandedId && findAssignment(expandedId)) {
+      return expandedId;
+    }
+    return null;
+  }
+
   function refreshSubmissionPanel(aid) {
     const box = document.querySelector(`.card[data-aid="${CSS.escape(aid)}"] .detail-box`);
     if (!box) return;
@@ -254,14 +363,7 @@
       try {
         const result = await window.pywebview?.api?.pick_submission_files();
         if (result && result.ok && Array.isArray(result.files)) {
-          const seen = new Set(draft.files.map((f) => f.path));
-          result.files.forEach((raw) => {
-            const file = normalizePickedFile(raw);
-            if (file && !seen.has(file.path)) {
-              seen.add(file.path);
-              draft.files.push(file);
-            }
-          });
+          appendFilesToDraft(aid, result.files, 0);
         }
       } catch (err) {
         draft.status = `选择附件失败：${err && err.message ? err.message : err}`;
@@ -279,6 +381,11 @@
     attachRow.appendChild(addBtn);
     attachRow.appendChild(count);
     panel.appendChild(attachRow);
+
+    const dropzone = document.createElement("div");
+    dropzone.className = "submit-dropzone";
+    dropzone.textContent = "拖拽文件到窗口或此处即可添加附件";
+    panel.appendChild(dropzone);
 
     if (draft.files.length) {
       const fileList = document.createElement("div");
@@ -803,10 +910,46 @@
         status.className = "submit-status progress";
       }
     },
+    addDroppedFiles(files, skippedDirs) {
+      clearFileDragVisuals();
+      const targetAid = resolveDropTargetAid();
+      lastDragHoverAid = null;
+      if (!targetAid) {
+        showBoardToast("请先展开或将文件拖到目标作业卡片上");
+        return;
+      }
+      const draft = getSubmissionDraft(targetAid);
+      if (draft.submitting) {
+        showBoardToast("当前作业正在提交中，请稍候");
+        return;
+      }
+      const existingBox = document.querySelector(
+        `.card[data-aid="${CSS.escape(targetAid)}"] .detail-box`
+      );
+      const existingTextarea = existingBox && existingBox.querySelector(".submit-textarea");
+      if (existingTextarea) draft.text = existingTextarea.value;
+
+      const added = appendFilesToDraft(targetAid, files, Number(skippedDirs || 0));
+      draft.open = true;
+      draft.confirming = false;
+      if (expandedId !== targetAid) {
+        setExpanded(targetAid, { scrollIntoView: true });
+      } else {
+        refreshSubmissionPanel(targetAid);
+      }
+      if (added > 0) {
+        showBoardToast(`已添加 ${added} 个附件`);
+      } else if (Number(skippedDirs || 0) > 0) {
+        showBoardToast("已忽略文件夹，仅支持拖入文件");
+      } else if (Array.isArray(files) && files.length > 0) {
+        showBoardToast("所选附件已在列表中");
+      }
+    },
   };
 
   async function init() {
     bindWindowChrome();
+    bindFileDropHighlight();
     if (window.pywebview && window.pywebview.api) {
       try {
         const state = await window.pywebview.api.get_initial_state();

@@ -77,6 +77,53 @@ def _format_file_size(size: int) -> str:
     return f"{value:.1f} GB"
 
 
+def _build_submission_file_item(path: Path) -> dict[str, Any]:
+    try:
+        size = int(path.stat().st_size)
+    except OSError:
+        size = 0
+    return {
+        "path": str(path),
+        "name": path.name,
+        "size": size,
+        "sizeText": _format_file_size(size),
+    }
+
+
+def extract_dropped_files(event: Any) -> tuple[list[dict[str, Any]], int]:
+    """Parse pywebview DOM drop event into attachment payloads and skipped directory count."""
+    if not isinstance(event, dict):
+        return [], 0
+    dt = event.get("dataTransfer")
+    if not isinstance(dt, dict):
+        return [], 0
+    raw_files = dt.get("files")
+    if not isinstance(raw_files, list):
+        return [], 0
+
+    files: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    skipped_dirs = 0
+    for item in raw_files:
+        if not isinstance(item, dict):
+            continue
+        raw_path = str(item.get("pywebviewFullPath") or item.get("path") or "").strip()
+        if not raw_path:
+            continue
+        p = Path(raw_path)
+        if not p.exists():
+            continue
+        if p.is_dir():
+            skipped_dirs += 1
+            continue
+        key = str(p)
+        if key in seen:
+            continue
+        seen.add(key)
+        files.append(_build_submission_file_item(p))
+    return files, skipped_dirs
+
+
 class _BoardJsApi:
     """JS-to-Python bridge for the WebView2 homework board.
 
@@ -177,6 +224,7 @@ class TrayPopupWindow:
         self.expanded_id: str | None = None
         self._allow_close = False
         self._native_hooked = False
+        self._drop_hooked = False
         self._loaded = False
         self._applied_theme_name: str | None = None
         self._form: Any = None
@@ -206,7 +254,34 @@ class TrayPopupWindow:
     def _on_loaded(self) -> None:
         self._loaded = True
         self.ensure_native_setup()
+        self._ensure_drop_setup()
         self.refresh_view(force_rebuild=True)
+
+    def _ensure_drop_setup(self) -> None:
+        if self._drop_hooked:
+            return
+        try:
+            from webview.dom import DOMEventHandler
+
+            doc = self._win.dom.document
+            doc.events.dragover += DOMEventHandler(lambda _e: None, prevent_default=True)
+            doc.events.drop += DOMEventHandler(
+                self._on_dom_drop,
+                prevent_default=True,
+            )
+            self._drop_hooked = True
+        except Exception:
+            pass
+
+    def _on_dom_drop(self, event: Any) -> None:
+        files, skipped_dirs = extract_dropped_files(event)
+        if not files and not skipped_dirs:
+            return
+        script = (
+            "window.__BOARD__ && window.__BOARD__.addDroppedFiles("
+            f"{json.dumps(files, ensure_ascii=False)}, {int(skipped_dirs)})"
+        )
+        self._eval_js_async(script)
 
     def ensure_native_setup(self) -> None:
         form = self._win.native
@@ -572,21 +647,7 @@ class TrayPopupWindow:
             dlg.Multiselect = True
             if dlg.ShowDialog(form) != WinForms.DialogResult.OK:
                 return
-            files: list[dict[str, Any]] = []
-            for raw in dlg.FileNames:
-                path = Path(str(raw))
-                try:
-                    size = int(path.stat().st_size)
-                except OSError:
-                    size = 0
-                files.append(
-                    {
-                        "path": str(path),
-                        "name": path.name,
-                        "size": size,
-                        "sizeText": _format_file_size(size),
-                    }
-                )
+            files = [_build_submission_file_item(Path(str(raw))) for raw in dlg.FileNames]
             result.clear()
             result.update({"ok": True, "files": files})
 
