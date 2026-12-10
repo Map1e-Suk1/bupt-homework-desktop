@@ -33,10 +33,21 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 4000) {
   }
 }
 
+function hasUserToken(authorization, bladeAuth) {
+  if (bladeAuth && bladeAuth.trim()) return true;
+  return Boolean(authorization && authorization.trim().toLowerCase().startsWith("bearer "));
+}
+
 async function pushTokenToDesktop(authorization, bladeAuth, source) {
+  if (!hasUserToken(authorization, bladeAuth)) {
+    return false;
+  }
   const signature = `${authorization || ""}||${bladeAuth || ""}`;
   const now = Date.now();
   if (signature === lastTokenSignature && now - lastSyncAtMs < 15000) {
+    if (activeRenewResolve) {
+      activeRenewResolve({ ok: true, reason: "synced" });
+    }
     return true;
   }
 
@@ -98,7 +109,7 @@ browser.webRequest.onBeforeSendHeaders.addListener(
         bladeAuth = h.value;
       }
     }
-    if (!authorization && !bladeAuth) return;
+    if (!hasUserToken(authorization, bladeAuth)) return;
     pushTokenToDesktop(authorization, bladeAuth, "firefox-webrequest");
   },
   { urls: ["https://apiucloud.bupt.edu.cn/*"] },

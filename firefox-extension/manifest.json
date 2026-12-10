@@ -5,8 +5,11 @@
   "description": "自动同步北邮云邮登录鉴权到本地桌面作业看板，支持统一认证在线时静默续期。",
   "browser_specific_settings": {
     "gecko": {
-      "id": "bupt-homework-sync@local",
-      "strict_min_version": "109.0"
+      "id": "bupt-homework-sync@map1e-suk1.github.io",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["authenticationInfo"]
+      }
     }
   },
   "icons": {

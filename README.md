@@ -27,8 +27,8 @@
   - 自动关联云邮课程名称，按截止时间紧迫程度分级标识。
   - 点击卡片原地展开文本要求（无需整页刷新），支持内联图片预览（单击调用系统默认看图软件打开）与作业附件直接查看 / 另存下载。
 - **浏览器同步与静默续期**：
-  - **篡改猴脚本（Tampermonkey，推荐）**：兼容 Firefox / Edge / Chrome，安装后永久生效，访问云邮时自动同步 `authorization` / `blade-auth` 到本地 `127.0.0.1:28765`。
-  - **Firefox 浏览器扩展插件版（未经完整验证）**：提供静默标签页续期逻辑，但目前尚未经过完整验证，日常使用建议优先采用上方的篡改猴脚本版本。
+  - **Firefox 浏览器扩展插件版（已验证，推荐 Firefox 用户）**：支持下载 Release 中的 Mozilla 签名 `.xpi` 永久安装，提供后台静默标签页自动续期能力。续期原理依赖 **Firefox 处于打开状态**，且依赖**北邮统一认证（CAS）会话尚未彻底过期**——也就是说云邮短令牌过期时它能全自动无感续期，只有当学校 CAS 自身强制登出时才需要手动重新登录一次。
+  - **篡改猴脚本（Tampermonkey，推荐 Edge / Chrome 用户）**：兼容 Firefox / Edge / Chrome，安装后永久生效，访问云邮时自动同步 `authorization` / `blade-auth` 到本地 `127.0.0.1:28765`。
   - 若统一认证（`auth.bupt.edu.cn`）也已失效，仅推送 1 次 Windows 桌面通知，点击直接打开云邮重新登录。
 - **托盘驻留与桌面提醒**：
   - 支持系统托盘左键一键呼出/收起、全局快捷键 `Ctrl + Alt + H` 切换显示、托盘右键微信风格大按钮菜单（设置 / 退出）与看板右上角「置顶 / 最小化 / 关闭」。
@@ -56,14 +56,13 @@ python -m venv .venv
 
 ### 3. 安装浏览器同步辅助
 
-> **提示**：火狐浏览器插件版（`firefox-extension/`）目前**尚未经过完整验证**，**强烈建议使用下方的篡改猴（Tampermonkey）脚本版本**。
-
-- **篡改猴脚本（Tampermonkey，推荐 / 永久生效，兼容 Firefox / Edge / Chrome）**
+- **Firefox 浏览器扩展插件版（已验证，支持后台静默续期）**
+  1. **永久安装（推荐）**：从本仓库的 GitHub Releases 下载已由 Mozilla 官方签名的 `.xpi` 安装包，直接拖入 Firefox 窗口（或在 `about:addons` 中选择「从文件安装附加组件」）确认即可永久生效，无需用户自行注册签名。
+  2. **源码临时调试**：如需本地修改调试，可在 Firefox 地址栏打开 `about:debugging#/runtime/this-firefox`，点击「**临时载入附加组件...**」→ 选择 `firefox-extension/manifest.json`。
+  3. **自动续期原理**：插件每分钟轮询本机桌面端状态，当云邮短令牌失效时在后台静默打开并自动关闭云邮标签页以换取新令牌。该机制依赖 **Firefox 处于打开状态**，且依赖**北邮统一认证（CAS）会话尚未彻底过期**——也就是说云邮短令牌过期时它能全自动无感续期，只有当学校 CAS 自身强制登出时才需要手动重新登录一次。
+- **篡改猴脚本（Tampermonkey，兼容 Edge / Chrome / Firefox）**
   1. 在浏览器安装 **Tampermonkey（篡改猴）**（或 Violentmonkey）扩展。
   2. 导入或新建脚本并粘贴仓库中 `userscript/bupt-ucloud-sync.user.js` 的内容并保存。
-- **Firefox 浏览器扩展插件版（未经验证，仅供测试参考）**
-  1. 在 Firefox 地址栏打开 `about:debugging#/runtime/this-firefox`。
-  2. 点击「**临时载入附加组件...**」→ 选择仓库中的 `firefox-extension/manifest.json`。
 
 安装后在浏览器中打开一次 [https://ucloud.bupt.edu.cn/](https://ucloud.bupt.edu.cn/) 并登录，桌面端会自动拉取待办作业并刷新看板。
 
