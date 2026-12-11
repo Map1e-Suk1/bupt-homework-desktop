@@ -17,14 +17,18 @@ from app.win32_window import (
     begin_native_drag,
     begin_native_resize,
     clamp_bounds_to_monitors,
+    configure_webview_low_memory,
     enforce_no_taskbar_button,
     force_foreground,
     get_cursor_pos,
     get_form_hwnd,
     get_monitor_work_rect,
     get_window_dpi_scale,
+    resume_webview,
     set_form_backgrounds,
     set_window_bounds,
+    suspend_webview,
+    trim_process_working_set,
 )
 from app.windows_integration import UCLOUD_URL, is_autostart_enabled, open_in_firefox, set_autostart
 
@@ -97,8 +101,11 @@ class SettingsWindow:
         self._loaded = False
         self._allow_close = False
         self._pending_show = False
+        self._visible = False
         self._applied_theme_name: str | None = None
         self._win_lock = threading.Lock()
+        self._suspend_lock = threading.Lock()
+        self._suspend_timer: threading.Timer | None = None
         self._win: webview.Window | None = None
         self._api = _SettingsJsApi(self)
 
@@ -123,6 +130,7 @@ class SettingsWindow:
     def _on_loaded(self) -> None:
         self._loaded = True
         self.ensure_native_setup()
+        self._invoke_ui(lambda: configure_webview_low_memory(self._form))
         self._push_settings_data()
         if self._pending_show:
             self._pending_show = False
@@ -175,10 +183,33 @@ class SettingsWindow:
 
         if not self._allow_close and args.CloseReason == WinForms.CloseReason.UserClosing:
             args.Cancel = True
+            self._visible = False
             try:
                 self._form.Hide()
             except Exception:
                 pass
+            self._schedule_suspend()
+
+    def _cancel_suspend_timer(self) -> None:
+        with self._suspend_lock:
+            if self._suspend_timer is not None:
+                self._suspend_timer.cancel()
+                self._suspend_timer = None
+
+    def _schedule_suspend(self, delay_seconds: float = 1.0) -> None:
+        with self._suspend_lock:
+            if self._suspend_timer is not None:
+                self._suspend_timer.cancel()
+            timer = threading.Timer(delay_seconds, self._perform_suspend_if_hidden)
+            timer.daemon = True
+            self._suspend_timer = timer
+            timer.start()
+
+    def _perform_suspend_if_hidden(self) -> None:
+        if self._visible or self._allow_close:
+            return
+        self._invoke_ui(lambda: suspend_webview(self._form))
+        trim_process_working_set()
 
     def _apply_chrome_on_ui(self, *, force: bool = False) -> None:
         if self._form is None:
@@ -335,11 +366,15 @@ class SettingsWindow:
         self._show_now()
 
     def _show_now(self) -> None:
+        self._cancel_suspend_timer()
+        self._visible = True
         self.ensure_native_setup()
 
         def _show_ui() -> None:
             if self._form is None:
                 return
+            resume_webview(self._form)
+            configure_webview_low_memory(self._form)
             hwnd = get_form_hwnd(self._form)
             cfg = self.store.config
             anchor_x = int(cfg.board_x + 120) if cfg.board_x is not None else get_cursor_pos()[0]
@@ -367,6 +402,8 @@ class SettingsWindow:
 
     def hide(self) -> None:
         self._pending_show = False
+        self._visible = False
+
         def _hide_ui() -> None:
             if self._form is not None:
                 try:
@@ -375,9 +412,11 @@ class SettingsWindow:
                     pass
 
         self._invoke_ui(_hide_ui)
+        self._schedule_suspend()
 
     def force_close(self) -> None:
         self._allow_close = True
+        self._cancel_suspend_timer()
         if self._win is not None:
             try:
                 self._win.destroy()

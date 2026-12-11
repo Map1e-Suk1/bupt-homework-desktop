@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -176,7 +177,29 @@ class HomeworkDesktopApp:
 
         threading.Thread(target=self._poll_system_theme_loop, daemon=True).start()
 
+    def _configure_webview2_browser_args(self) -> None:
+        extra_flags = [
+            "--disable-gpu",
+            "--renderer-process-limit=1",
+            "--js-flags=--max-old-space-size=48",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-domain-reliability",
+            "--disable-sync",
+            "--disable-default-apps",
+            "--disable-extensions",
+            "--no-first-run",
+            "--disable-features=msSmartScreenProtection,Translate,MediaRouter,OptimizationHints,InterestFeedContentSuggestions",
+        ]
+        existing = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip()
+        parts = [existing] if existing else []
+        for flag in extra_flags:
+            if flag not in existing:
+                parts.append(flag)
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(parts)
+
     def run(self) -> None:
+        self._configure_webview2_browser_args()
         cache_dir = self.store.data_dir / "webview_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
         webview.start(

@@ -517,3 +517,76 @@ def clamp_bounds_to_monitors(x: int, y: int, w: int, h: int) -> tuple[int, int, 
     ch = max(360, min(max_h, int(h)))
     nx, ny = clamp_window_to_monitors(int(x), int(y), cw, ch)
     return nx, ny, cw, ch
+
+
+def trim_process_working_set() -> None:
+    """Ask Windows to trim idle pages from the Python host process working set."""
+    try:
+        import gc
+
+        gc.collect()
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetCurrentProcess()
+        kernel32.SetProcessWorkingSetSize(handle, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+    except Exception:
+        pass
+
+
+def get_core_webview2(form: Any) -> Any:
+    """Return the CoreWebView2 instance hosted inside a pywebview WinForms Form, if ready."""
+    if form is None:
+        return None
+    try:
+        browser = getattr(form, "browser", None)
+        wv = getattr(browser, "webview", None) if browser is not None else None
+        if wv is not None and getattr(wv, "CoreWebView2", None) is not None:
+            return wv.CoreWebView2
+    except Exception:
+        pass
+    try:
+        for ctrl in form.Controls:
+            core = getattr(ctrl, "CoreWebView2", None)
+            if core is not None:
+                return core
+    except Exception:
+        pass
+    return None
+
+
+def configure_webview_low_memory(form: Any) -> bool:
+    """Set WebView2 MemoryUsageTargetLevel to Low so Chromium reclaims idle heap aggressively."""
+    core = get_core_webview2(form)
+    if core is None:
+        return False
+    try:
+        from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel
+
+        core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low
+        return True
+    except Exception:
+        return False
+
+
+def suspend_webview(form: Any) -> bool:
+    """Suspend a hidden WebView2 renderer to release idle memory. Must run on UI thread."""
+    core = get_core_webview2(form)
+    if core is None:
+        return False
+    try:
+        configure_webview_low_memory(form)
+        core.TrySuspendAsync()
+        return True
+    except Exception:
+        return False
+
+
+def resume_webview(form: Any) -> bool:
+    """Resume a previously suspended WebView2 renderer before showing. Must run on UI thread."""
+    core = get_core_webview2(form)
+    if core is None:
+        return False
+    try:
+        core.Resume()
+        return True
+    except Exception:
+        return False
