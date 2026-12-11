@@ -83,7 +83,12 @@ class HomeworkDesktopApp:
         self._last_tray_title: str | None = None
 
     def open_ucloud(self) -> None:
-        open_in_firefox(self.store.auth.home_url or UCLOUD_URL)
+        url = (
+            UCLOUD_URL
+            if self.store.auth.auth_state != "ok"
+            else (self.store.auth.home_url or UCLOUD_URL)
+        )
+        open_in_firefox(url)
 
     def _on_state_updated(self) -> None:
         if not self._stopping.is_set():

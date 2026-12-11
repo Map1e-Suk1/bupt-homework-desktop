@@ -60,7 +60,9 @@ class _SettingsJsApi:
         self._owner.on_reset_board_pos()
 
     def open_ucloud(self) -> None:
-        open_in_firefox(self._owner.store.auth.home_url or UCLOUD_URL)
+        auth = self._owner.store.auth
+        url = UCLOUD_URL if auth.auth_state != "ok" else (auth.home_url or UCLOUD_URL)
+        open_in_firefox(url)
 
     def cancel_preview(self, orig_theme: str, orig_opacity: float) -> None:
         self._owner._cancel_and_hide(str(orig_theme or "system"), float(orig_opacity or 0.98))

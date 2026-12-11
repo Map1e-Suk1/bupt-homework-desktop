@@ -181,7 +181,7 @@ class MonitorService:
                     "云邮统一认证已过期",
                     "请点击前往 Firefox 重新登录（支持扫码），登录后将自动恢复作业同步。",
                     icon_path=self.icon_path,
-                    launch_url=self.store.auth.home_url or UCLOUD_URL,
+                    launch_url=UCLOUD_URL,
                     action_label="去登录云邮",
                 )
         elif status == "renewed":

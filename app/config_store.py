@@ -103,7 +103,7 @@ class AuthData:
     authorization: str = ""
     blade_auth: str = ""
     user_id: str = ""
-    home_url: str = "https://ucloud.bupt.edu.cn/uclass/#/student/homePage"
+    home_url: str = "https://ucloud.bupt.edu.cn/"
     last_sync_at: str = ""
     source: str = ""
     auth_state: str = "unconfigured"  # unconfigured | ok | expired
