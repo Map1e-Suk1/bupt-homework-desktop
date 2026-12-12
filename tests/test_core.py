@@ -603,6 +603,172 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(files[0]["size"], 2048)
             self.assertEqual(files[0]["sizeText"], "2.0 KB")
 
+    def test_dpapi_and_datastore_cas_credentials_never_plaintext(self) -> None:
+        from app.cas_auth import dpapi_decrypt, dpapi_encrypt
+
+        secret = "MyS3cret!北邮密码#2026"
+        encrypted = dpapi_encrypt(secret)
+        self.assertTrue(encrypted.startswith("dpapi:"))
+        self.assertNotIn(secret, encrypted)
+        self.assertEqual(dpapi_decrypt(encrypted), secret)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = DataStore(Path(tmp))
+            store.set_cas_credentials("2023210001", secret, enabled=True)
+            raw_json = store.auth_path.read_text(encoding="utf-8")
+            self.assertNotIn(secret, raw_json)
+            self.assertTrue(store.has_cas_credentials())
+            self.assertEqual(store.get_cas_credentials(), ("2023210001", secret))
+
+            store.clear_cas_credentials()
+            self.assertFalse(store.has_cas_credentials())
+            self.assertEqual(store.get_cas_credentials(), ("", ""))
+
+    def test_cas_login_protocol_and_error_handling(self) -> None:
+        from app.cas_auth import (
+            BuptCasLoginError,
+            CAS_OAUTH_BASIC,
+            UCLOUD_OAUTH_TOKEN_URL,
+            login_ucloud_with_cas,
+        )
+
+        class _MockCasResp:
+            def __init__(
+                self,
+                *,
+                status_code: int = 200,
+                text: str = "",
+                headers: dict[str, str] | None = None,
+                json_data: object = None,
+            ) -> None:
+                self.status_code = status_code
+                self.text = text
+                self.headers = headers or {}
+                self._json = json_data
+
+            def json(self) -> object:
+                return self._json
+
+        class _MockCasSession:
+            def __init__(self, get_resps: list[_MockCasResp], post_resps: list[_MockCasResp]) -> None:
+                self._gets = list(get_resps)
+                self._posts = list(post_resps)
+                self.post_calls: list[tuple[str, dict[str, object]]] = []
+
+            def get(self, url: str, **kwargs: object) -> _MockCasResp:
+                return self._gets.pop(0)
+
+            def post(self, url: str, **kwargs: object) -> _MockCasResp:
+                self.post_calls.append((url, kwargs))
+                return self._posts.pop(0)
+
+        # 1) Full 5-step success picking 学生 role
+        jwt_final = _make_jwt({"user_id": "2023210001"})
+        sess_ok = _MockCasSession(
+            get_resps=[
+                _MockCasResp(
+                    text='<form><input name="execution" value="exec-token-123" /></form>'
+                ),
+                _MockCasResp(
+                    json_data={
+                        "data": [
+                            {"id": "role-ta", "roleName": "助教"},
+                            {"id": "role-stu", "roleName": "学生"},
+                        ]
+                    }
+                ),
+            ],
+            post_resps=[
+                _MockCasResp(
+                    status_code=302,
+                    headers={"Location": "https://ucloud.bupt.edu.cn/?ticket=ST-999-cas"},
+                ),
+                _MockCasResp(
+                    json_data={
+                        "access_token": "init-token",
+                        "refresh_token": "rt-init",
+                        "user_id": "2023210001",
+                    }
+                ),
+                _MockCasResp(
+                    json_data={
+                        "access_token": jwt_final,
+                        "refresh_token": "rt-final",
+                        "user_id": "2023210001",
+                        "expires_in": 3600,
+                    }
+                ),
+            ],
+        )
+        oauth = login_ucloud_with_cas("2023210001", "pwd", session=sess_ok)  # type: ignore[arg-type]
+        self.assertEqual(oauth.access_token, jwt_final)
+        self.assertEqual(oauth.refresh_token, "rt-final")
+        self.assertEqual(oauth.role_identity, "role-stu")
+        self.assertEqual(oauth.authorization, CAS_OAUTH_BASIC)
+        self.assertEqual(sess_ok.post_calls[2][0], UCLOUD_OAUTH_TOKEN_URL)
+        self.assertEqual(
+            sess_ok.post_calls[2][1]["data"],
+            {"grant_type": "refresh_token", "refresh_token": "rt-init", "identity": "role-stu"},
+        )
+
+        # 2) Captcha detection
+        sess_cap = _MockCasSession(
+            get_resps=[
+                _MockCasResp(text="var config = {}; config.captcha = { id: 'cap-1' };"),
+            ],
+            post_resps=[],
+        )
+        with self.assertRaises(BuptCasLoginError) as ctx_cap:
+            login_ucloud_with_cas("2023210001", "pwd", session=sess_cap)  # type: ignore[arg-type]
+        self.assertTrue(ctx_cap.exception.needs_captcha)
+
+        # 3) Invalid credentials (401)
+        sess_401 = _MockCasSession(
+            get_resps=[_MockCasResp(text='<input name="execution" value="exec-2" />')],
+            post_resps=[
+                _MockCasResp(
+                    status_code=401,
+                    text='<div class="alert alert-danger" id="errorDiv"><p>Invalid credentials.</p></div>',
+                )
+            ],
+        )
+        with self.assertRaises(BuptCasLoginError) as ctx_401:
+            login_ucloud_with_cas("2023210001", "wrong", session=sess_401)  # type: ignore[arg-type]
+        self.assertTrue(ctx_401.exception.invalid_credentials)
+
+    def test_monitor_service_transparent_cas_auto_reauth(self) -> None:
+        from app.cas_auth import UcloudOAuthSession
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = DataStore(Path(tmp))
+            store.set_cas_credentials("2023210001", "secret-pass", enabled=True)
+            service = MonitorService(
+                store,
+                icon_path=Path(tmp) / "none.png",
+                on_state_updated=lambda: None,
+            )
+            service.client = MagicMock()
+            service.client.fetch_undone_assignments.side_effect = [
+                AuthExpiredError("鉴权失败 (401)"),
+                [{"id": "hw-1", "course": "线代", "title": "作业1", "deadline": ""}],
+            ]
+
+            new_sess = UcloudOAuthSession(
+                access_token=_make_jwt({"user_id": "2023210001"}),
+                refresh_token="rt-new",
+                user_id="2023210001",
+                role_identity="role-stu",
+            )
+            with patch("app.monitor_service.login_ucloud_with_cas", return_value=new_sess) as mock_cas:
+                service.refresh_now()
+
+            mock_cas.assert_called_once()
+            self.assertEqual(service.client.fetch_undone_assignments.call_count, 2)
+            self.assertEqual(store.auth.auth_state, "ok")
+            self.assertEqual(store.auth.source, "cas_auto_login")
+            self.assertEqual(len(store.state.assignments), 1)
+            self.assertEqual(store.state.last_error, "")
+
 
 if __name__ == "__main__":
     unittest.main()

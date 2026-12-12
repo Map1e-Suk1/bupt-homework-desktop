@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from app.cas_auth import BuptCasLoginError, login_ucloud_with_cas, refresh_ucloud_token
 from app.config_store import DataStore, format_reminder_spec, now_iso
 from app.ucloud_client import AuthExpiredError, UcloudClient, parse_datetime
 from app.windows_integration import UCLOUD_URL, send_windows_toast
@@ -24,8 +26,127 @@ class MonitorService:
         self.icon_path = icon_path
         self.on_state_updated = on_state_updated
         self._refresh_lock = threading.Lock()
+        self._reauth_lock = threading.Lock()
+        self._reauth_blocked_until: float = 0.0
+        self._last_reauth_error: str = ""
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def has_any_auth_source(self) -> bool:
+        return bool(
+            self.store.auth.authorization
+            or self.store.auth.blade_auth
+            or self.store.has_cas_credentials()
+        )
+
+    def _try_auto_reauth(self, *, force: bool = False) -> tuple[bool, str]:
+        """Attempt silent re-authentication via saved refresh_token or DPAPI CAS credentials."""
+        with self._reauth_lock:
+            now_mono = time.monotonic()
+            if not force and now_mono < self._reauth_blocked_until:
+                return False, self._last_reauth_error
+
+            no_proxy = bool(self.store.config.disable_system_proxy)
+
+            # 1) Fast path: try refresh_token first if present
+            refresh_token, role_identity = self.store.get_refresh_session()
+            if refresh_token:
+                try:
+                    sess = refresh_ucloud_token(
+                        refresh_token,
+                        role_identity,
+                        disable_system_proxy=no_proxy,
+                    )
+                    self.store.update_oauth_session(
+                        authorization=sess.authorization,
+                        blade_auth=sess.access_token,
+                        user_id=sess.user_id,
+                        refresh_token=sess.refresh_token or refresh_token,
+                        role_identity=sess.role_identity or role_identity,
+                        source="cas_auto_login",
+                    )
+                    self._reauth_blocked_until = 0.0
+                    self._last_reauth_error = ""
+                    return True, ""
+                except Exception:
+                    pass
+
+            # 2) Full CAS login path if user opted in and saved encrypted credentials
+            if not self.store.has_cas_credentials():
+                return False, ""
+
+            try:
+                username, password = self.store.get_cas_credentials()
+                sess = login_ucloud_with_cas(
+                    username,
+                    password,
+                    disable_system_proxy=no_proxy,
+                )
+                self.store.update_oauth_session(
+                    authorization=sess.authorization,
+                    blade_auth=sess.access_token,
+                    user_id=sess.user_id,
+                    refresh_token=sess.refresh_token,
+                    role_identity=sess.role_identity,
+                    source="cas_auto_login",
+                )
+                self._reauth_blocked_until = 0.0
+                self._last_reauth_error = ""
+                return True, ""
+            except BuptCasLoginError as exc:
+                cooldown = 1800.0 if exc.invalid_credentials else (600.0 if exc.needs_captcha else 120.0)
+                self._reauth_blocked_until = time.monotonic() + cooldown
+                self._last_reauth_error = str(exc)
+                return False, str(exc)
+            except Exception as exc:
+                self._reauth_blocked_until = time.monotonic() + 120.0
+                self._last_reauth_error = f"统一认证自动登录失败：{exc}"
+                return False, self._last_reauth_error
+
+    def login_with_cas_now(
+        self,
+        username: str,
+        password: str,
+        *,
+        save_credentials: bool = True,
+    ) -> tuple[bool, str]:
+        """Interactive login triggered from Settings; saves DPAPI credentials on success."""
+        user = (username or "").strip()
+        pwd = password or ""
+        if not pwd and self.store.has_cas_credentials():
+            saved_user, saved_pwd = self.store.get_cas_credentials()
+            if not user:
+                user = saved_user
+            if user == saved_user:
+                pwd = saved_pwd
+
+        if not user or not pwd:
+            return False, "请输入完整的学号和统一认证密码"
+
+        try:
+            sess = login_ucloud_with_cas(
+                user,
+                pwd,
+                disable_system_proxy=bool(self.store.config.disable_system_proxy),
+            )
+            if save_credentials:
+                self.store.set_cas_credentials(user, pwd, enabled=True)
+            self.store.update_oauth_session(
+                authorization=sess.authorization,
+                blade_auth=sess.access_token,
+                user_id=sess.user_id,
+                refresh_token=sess.refresh_token,
+                role_identity=sess.role_identity,
+                source="cas_auto_login",
+            )
+            with self._reauth_lock:
+                self._reauth_blocked_until = 0.0
+                self._last_reauth_error = ""
+            self.on_state_updated()
+            self.refresh_now_async()
+            return True, "统一认证登录成功，已启用本地加密自动续期"
+        except Exception as exc:
+            return False, str(exc)
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -38,8 +159,8 @@ class MonitorService:
         self._stop_event.set()
 
     def _loop(self) -> None:
-        # Initial check if we already have saved tokens
-        if self.store.auth.authorization or self.store.auth.blade_auth:
+        # Initial check if we already have saved tokens or CAS auto-login credentials
+        if self.has_any_auth_source():
             self.refresh_now_async()
         else:
             # Let local countdown & reminders still tick every 60s
@@ -53,7 +174,7 @@ class MonitorService:
             interval = max(1, int(self.store.config.refresh_interval_minutes or 30))
             if ticks >= interval:
                 ticks = 0
-                if self.store.auth.authorization or self.store.auth.blade_auth:
+                if self.has_any_auth_source():
                     self.refresh_now_async()
 
     def refresh_now_async(self) -> None:
@@ -63,7 +184,16 @@ class MonitorService:
         if not self._refresh_lock.acquire(blocking=False):
             return
         try:
-            assignments = self.client.fetch_undone_assignments()
+            try:
+                assignments = self.client.fetch_undone_assignments()
+            except AuthExpiredError as first_exc:
+                reauthed, reauth_err = self._try_auto_reauth()
+                if not reauthed:
+                    if reauth_err:
+                        raise AuthExpiredError(reauth_err) from first_exc
+                    raise
+                assignments = self.client.fetch_undone_assignments()
+
             self.store.state.assignments = assignments
             self.store.state.last_refresh_at = now_iso()
             self.store.state.last_error = ""
@@ -202,12 +332,23 @@ class MonitorService:
     ) -> None:
         def _worker() -> None:
             try:
-                self.client.submit_assignment_with_files(
-                    aid,
-                    content,
-                    file_paths,
-                    on_progress=on_progress,
-                )
+                try:
+                    self.client.submit_assignment_with_files(
+                        aid,
+                        content,
+                        file_paths,
+                        on_progress=on_progress,
+                    )
+                except AuthExpiredError:
+                    reauthed, _ = self._try_auto_reauth()
+                    if not reauthed:
+                        raise
+                    self.client.submit_assignment_with_files(
+                        aid,
+                        content,
+                        file_paths,
+                        on_progress=on_progress,
+                    )
                 self.store.state.details_cache.pop(aid, None)
                 self.refresh_now()
                 on_done(True, "作业提交成功")
@@ -223,7 +364,13 @@ class MonitorService:
     def fetch_detail_async(self, aid: str, callback: Callable[[dict[str, Any]], None]) -> None:
         def _worker() -> None:
             try:
-                detail = self.client.fetch_assignment_detail(aid)
+                try:
+                    detail = self.client.fetch_assignment_detail(aid)
+                except AuthExpiredError:
+                    reauthed, _ = self._try_auto_reauth()
+                    if not reauthed:
+                        raise
+                    detail = self.client.fetch_assignment_detail(aid)
                 callback(detail)
             except AuthExpiredError:
                 self.store.mark_auth_expired(request_renew=True)
@@ -256,7 +403,13 @@ class MonitorService:
     ) -> None:
         def _worker() -> None:
             try:
-                path = self.client.download_resource(resource, dest_path=dest_path)
+                try:
+                    path = self.client.download_resource(resource, dest_path=dest_path)
+                except AuthExpiredError:
+                    reauthed, _ = self._try_auto_reauth()
+                    if not reauthed:
+                        raise
+                    path = self.client.download_resource(resource, dest_path=dest_path)
                 on_done(path, None)
             except AuthExpiredError:
                 self.store.mark_auth_expired(request_renew=True)

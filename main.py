@@ -63,6 +63,8 @@ class HomeworkDesktopApp:
             on_reset_board_pos=self.popup.reset_position,
             on_theme_preview=self._apply_theme_everywhere,
             on_opacity_preview=self.popup.apply_opacity,
+            on_cas_login=self.service.login_with_cas_now,
+            on_cas_clear=self._on_state_updated,
             ico_path=self.ico_icon,
         )
         self.tray_menu = TrayContextMenu(

@@ -70,6 +70,12 @@ class _SettingsJsApi:
     def save_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._owner._save_from_js(payload)
 
+    def cas_login(self, username: str, password: str) -> dict[str, Any]:
+        return self._owner._cas_login_from_js(str(username or ""), str(password or ""))
+
+    def cas_clear(self) -> dict[str, Any]:
+        return self._owner._cas_clear_from_js()
+
 
 class SettingsWindow:
     """Edge WebView2 Settings window with 8px controls and smooth 200Hz scrolling."""
@@ -87,6 +93,8 @@ class SettingsWindow:
         on_reset_board_pos: Callable[[], None],
         on_theme_preview: Callable[[], None],
         on_opacity_preview: Callable[[float], None],
+        on_cas_login: Callable[[str, str], tuple[bool, str]] | None = None,
+        on_cas_clear: Callable[[], None] | None = None,
         ico_path: Path | None = None,
     ) -> None:
         self.store = store
@@ -96,6 +104,8 @@ class SettingsWindow:
         self.on_reset_board_pos = on_reset_board_pos
         self.on_theme_preview = on_theme_preview
         self.on_opacity_preview = on_opacity_preview
+        self.on_cas_login = on_cas_login
+        self.on_cas_clear = on_cas_clear
         self.ico_path = ico_path
 
         self._form: Any = None
@@ -254,10 +264,15 @@ class SettingsWindow:
         except Exception:
             autostart = bool(cfg.autostart)
 
-        sync_txt = {
-            "ok": "已连接 Firefox 登录态，支持后台自动同步",
-            "expired": "统一认证已过期，请点击右侧按钮重新登录",
-        }.get(auth.auth_state, "尚未同步过云邮，请打开一次云邮页面")
+        if auth.auth_state == "ok":
+            if auth.source == "cas_auto_login" or self.store.has_cas_credentials():
+                sync_txt = "已启用统一认证自动登录，支持后台静默永续"
+            else:
+                sync_txt = "已连接 Firefox 登录态，支持后台自动同步"
+        elif auth.auth_state == "expired":
+            sync_txt = "统一认证已过期，请重新登录或在上方配置自动续期"
+        else:
+            sync_txt = "尚未同步过云邮，可配置上方自动续期或打开 Firefox 登录"
         if state.last_refresh_at:
             sync_txt += f"（上次更新：{state.last_refresh_at[11:16]}）"
 
@@ -276,6 +291,9 @@ class SettingsWindow:
             "disable_system_proxy": bool(cfg.disable_system_proxy),
             "refresh_interval_minutes": int(max(1, int(cfg.refresh_interval_minutes or 30))),
             "syncStatusText": sync_txt,
+            "cas_auto_login": bool(self.store.has_cas_credentials()),
+            "cas_username": auth.cas_username or "",
+            "cas_has_password": bool(auth.cas_password_enc),
         }
 
     def _push_settings_data(self) -> None:
@@ -345,6 +363,28 @@ class SettingsWindow:
         self.on_saved()
         self.hide()
         return {"ok": True}
+
+    def _cas_login_from_js(self, username: str, password: str) -> dict[str, Any]:
+        if self.on_cas_login is None:
+            return {"ok": False, "error": "当前版本未启用统一认证登录服务"}
+        ok, message = self.on_cas_login(username, password)
+        payload = self.build_settings_payload()
+        return {
+            "ok": bool(ok),
+            "message": message,
+            "data": payload,
+        }
+
+    def _cas_clear_from_js(self) -> dict[str, Any]:
+        self.store.clear_cas_credentials()
+        if self.on_cas_clear is not None:
+            self.on_cas_clear()
+        payload = self.build_settings_payload()
+        return {
+            "ok": True,
+            "message": "已清除本地保存的统一认证账密",
+            "data": payload,
+        }
 
     def show(self) -> None:
         if self._win is None:

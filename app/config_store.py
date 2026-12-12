@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.cas_auth import dpapi_decrypt, dpapi_encrypt
+
 
 DEFAULT_REMINDER_MINUTES = [48 * 60, 24 * 60, 6 * 60, 60]
 
@@ -110,6 +112,11 @@ class AuthData:
     auth_expired_notified: bool = False
     need_renew: bool = False
     force_renew: bool = False
+    cas_username: str = ""
+    cas_password_enc: str = ""
+    refresh_token_enc: str = ""
+    role_identity: str = ""
+    cas_auto_login: bool = False
 
 
 @dataclass
@@ -227,3 +234,101 @@ class DataStore:
                 self.auth.auth_expired_notified = True
             self.save_auth()
             return should_notify
+
+    def has_cas_credentials(self) -> bool:
+        with self._lock:
+            return bool(
+                self.auth.cas_auto_login
+                and self.auth.cas_username.strip()
+                and self.auth.cas_password_enc.strip()
+            )
+
+    def set_cas_credentials(self, username: str, password: str, *, enabled: bool = True) -> None:
+        """Encrypt and save BUPT CAS credentials using Windows DPAPI."""
+        user = (username or "").strip()
+        if not user:
+            raise ValueError("学号不能为空")
+        with self._lock:
+            self.auth.cas_username = user
+            if password:
+                self.auth.cas_password_enc = dpapi_encrypt(password)
+            elif not self.auth.cas_password_enc:
+                raise ValueError("密码不能为空")
+            self.auth.cas_auto_login = bool(enabled)
+            self.save_auth()
+
+    def get_cas_credentials(self) -> tuple[str, str]:
+        """Return (username, plaintext_password) decrypted via Windows DPAPI."""
+        with self._lock:
+            if not self.has_cas_credentials():
+                return "", ""
+            user = self.auth.cas_username.strip()
+            enc = self.auth.cas_password_enc.strip()
+        return user, dpapi_decrypt(enc)
+
+    def clear_cas_credentials(self) -> None:
+        with self._lock:
+            self.auth.cas_username = ""
+            self.auth.cas_password_enc = ""
+            self.auth.refresh_token_enc = ""
+            self.auth.role_identity = ""
+            self.auth.cas_auto_login = False
+            self.save_auth()
+
+    def get_refresh_session(self) -> tuple[str, str]:
+        with self._lock:
+            enc = self.auth.refresh_token_enc.strip()
+            role_id = self.auth.role_identity.strip()
+        if not enc:
+            return "", role_id
+        try:
+            return dpapi_decrypt(enc), role_id
+        except Exception:
+            return "", role_id
+
+    def update_oauth_session(
+        self,
+        *,
+        authorization: str,
+        blade_auth: str,
+        user_id: str = "",
+        refresh_token: str = "",
+        role_identity: str = "",
+        source: str = "cas_auto_login",
+    ) -> bool:
+        """Persist OAuth session obtained from BUPT CAS or refresh_token."""
+        with self._lock:
+            new_auth = authorization.strip() if authorization else self.auth.authorization
+            new_blade = blade_auth.strip() if blade_auth else self.auth.blade_auth
+            tokens_changed = (
+                new_auth != self.auth.authorization
+                or new_blade != self.auth.blade_auth
+                or self.auth.auth_state != "ok"
+                or not self.state.last_refresh_at
+            )
+            self.auth.authorization = new_auth
+            self.auth.blade_auth = new_blade
+            resolved_uid = (
+                (user_id or "").strip()
+                or infer_user_id_from_jwt(self.auth.blade_auth)
+                or infer_user_id_from_jwt(self.auth.authorization)
+            )
+            if resolved_uid:
+                self.auth.user_id = resolved_uid
+            if refresh_token.strip():
+                try:
+                    self.auth.refresh_token_enc = dpapi_encrypt(refresh_token.strip())
+                except Exception:
+                    pass
+            if role_identity.strip():
+                self.auth.role_identity = role_identity.strip()
+            self.auth.last_sync_at = now_iso()
+            if source:
+                self.auth.source = source
+            if self.auth.authorization or self.auth.blade_auth:
+                self.auth.auth_state = "ok"
+            self.auth.auth_expired_notified = False
+            self.auth.need_renew = False
+            self.auth.force_renew = False
+            self.save_auth()
+            return tokens_changed

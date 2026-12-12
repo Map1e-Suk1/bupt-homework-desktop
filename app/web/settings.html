@@ -141,6 +141,24 @@
         </div>
       </div>
 
+      <div class="section-title">统一认证自动续期（免浏览器插件）</div>
+      <div class="settings-card">
+        <div class="field-desc" style="margin-bottom:10px;">
+          可选功能：保存北邮学号与统一认证密码后，使用 Windows DPAPI 本地加密存储（仅当前 Windows 账户可解密，不上传任何服务器）。登录态过期时自动静默刷新，无需保持浏览器打开。
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:8px;">
+          <input type="text" class="text-input" id="cas-username" placeholder="北邮学号" autocomplete="username" style="flex:1;" />
+          <input type="password" class="text-input" id="cas-password" placeholder="统一认证密码" autocomplete="current-password" style="flex:1;" />
+        </div>
+        <div class="row-between" style="gap:8px;">
+          <div class="field-desc" id="cas-status-line" style="flex:1;min-width:0;">未配置自动续期账密</div>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button type="button" class="btn btn-ghost btn-sm" id="cas-clear-btn" style="display:none;">清除账密</button>
+            <button type="button" class="btn btn-primary btn-sm" id="cas-login-btn">登录并启用自动续期</button>
+          </div>
+        </div>
+      </div>
+
       <div class="section-title">Firefox 登录态与同步</div>
       <div class="settings-card">
         <div class="row-between">

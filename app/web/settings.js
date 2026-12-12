@@ -101,7 +101,97 @@
       window.pywebview?.api?.open_ucloud();
     });
 
+    document.getElementById("cas-login-btn").addEventListener("click", doCasLogin);
+    document.getElementById("cas-clear-btn").addEventListener("click", doCasClear);
+
     document.getElementById("save-btn").addEventListener("click", saveAll);
+  }
+
+  function updateCasUi(data, statusText, isError) {
+    const userEl = document.getElementById("cas-username");
+    const pwdEl = document.getElementById("cas-password");
+    const statusEl = document.getElementById("cas-status-line");
+    const clearBtn = document.getElementById("cas-clear-btn");
+    const loginBtn = document.getElementById("cas-login-btn");
+
+    if (data) {
+      if (userEl && typeof data.cas_username === "string") {
+        userEl.value = data.cas_username;
+      }
+      if (pwdEl) {
+        pwdEl.value = "";
+        pwdEl.placeholder = data.cas_has_password
+          ? "已加密保存（留空则使用已保存密码）"
+          : "统一认证密码";
+      }
+      if (clearBtn) {
+        clearBtn.style.display = data.cas_has_password ? "inline-flex" : "none";
+      }
+      if (loginBtn) {
+        loginBtn.textContent = data.cas_auto_login ? "重新验证并更新" : "登录并启用自动续期";
+      }
+      if (data.syncStatusText) {
+        const syncEl = document.getElementById("sync-status-line");
+        if (syncEl) syncEl.textContent = data.syncStatusText;
+      }
+    }
+
+    if (statusEl) {
+      if (statusText) {
+        statusEl.textContent = statusText;
+      } else if (data && data.cas_auto_login) {
+        statusEl.textContent = `已加密保存学号 ${data.cas_username}，支持自动静默续期`;
+      } else {
+        statusEl.textContent = "未配置自动续期账密（可继续使用 Firefox 扩展同步）";
+      }
+      statusEl.style.color = isError ? "var(--banner-err-fg)" : "";
+    }
+  }
+
+  async function doCasLogin() {
+    const userEl = document.getElementById("cas-username");
+    const pwdEl = document.getElementById("cas-password");
+    const loginBtn = document.getElementById("cas-login-btn");
+    const username = (userEl?.value || "").trim();
+    const password = pwdEl?.value || "";
+
+    if (!username) {
+      updateCasUi(null, "请先输入北邮学号", true);
+      return;
+    }
+
+    const prevLabel = loginBtn ? loginBtn.textContent : "登录并启用自动续期";
+    if (loginBtn) {
+      loginBtn.disabled = true;
+      loginBtn.textContent = "登录中...";
+    }
+    updateCasUi(null, "正在连接北邮统一认证...", false);
+
+    try {
+      const res = await window.pywebview.api.cas_login(username, password);
+      if (res && res.ok) {
+        updateCasUi(res.data, res.message || "统一认证登录成功", false);
+      } else {
+        updateCasUi(res?.data || null, res?.message || res?.error || "登录失败", true);
+        if (!res?.data && loginBtn) loginBtn.textContent = prevLabel;
+      }
+    } catch (e) {
+      updateCasUi(null, `登录失败：${String(e)}`, true);
+      if (loginBtn) loginBtn.textContent = prevLabel;
+    } finally {
+      if (loginBtn) loginBtn.disabled = false;
+    }
+  }
+
+  async function doCasClear() {
+    try {
+      const res = await window.pywebview.api.cas_clear();
+      if (res && res.ok) {
+        updateCasUi(res.data, res.message || "已清除已保存账密", false);
+      }
+    } catch (e) {
+      updateCasUi(null, `清除失败：${String(e)}`, true);
+    }
   }
 
   function cancelAndHide() {
@@ -170,6 +260,7 @@
       updatePollChips(mins);
 
       document.getElementById("sync-status-line").textContent = data.syncStatusText || "";
+      updateCasUi(data, "", false);
       const errEl = document.getElementById("form-err");
       errEl.style.display = "none";
     },
