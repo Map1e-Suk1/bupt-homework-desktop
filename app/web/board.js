@@ -38,11 +38,217 @@
       });
     });
 
+    let isCompact = false;
+    let compactFallbackTimer = null;
+
+    function updateCompactButtonMeta(compact) {
+      const compactBtn = document.getElementById("compact-btn");
+      if (compactBtn) {
+        const label = compact ? "展开看板（双击标题栏可切换）" : "收起为迷你条（双击标题栏可切换）";
+        compactBtn.title = label;
+        compactBtn.setAttribute("aria-label", compact ? "展开看板" : "收起为迷你条");
+      }
+    }
+
+    function clearCountFlipStyles() {
+      const compactSum = document.getElementById("compact-summary");
+      const subCount = document.getElementById("subtitle-count");
+      if (compactSum) {
+        compactSum.style.transition = "";
+        compactSum.style.transform = "";
+        compactSum.style.opacity = "";
+      }
+      if (subCount) {
+        subCount.style.transition = "";
+        subCount.style.transform = "";
+        subCount.style.opacity = "";
+      }
+    }
+
+    function applyCompactUi(compact) {
+      if (compactFallbackTimer) {
+        clearTimeout(compactFallbackTimer);
+        compactFallbackTimer = null;
+      }
+      clearCountFlipStyles();
+      isCompact = !!compact;
+      const shell = document.querySelector(".app-shell");
+      if (shell) {
+        shell.classList.remove("compact-leaving", "compact-entering", "compact-entering-active");
+        shell.classList.toggle("compact", isCompact);
+      }
+      document.body.classList.toggle("compact", isCompact);
+      updateCompactButtonMeta(isCompact);
+    }
+
+    window.__BOARD_COMPACT_DONE__ = function (compact) {
+      applyCompactUi(!!compact);
+    };
+
+    function measureCompactHeightCss() {
+      const hdr = document.getElementById("board-header");
+      if (!hdr) return 52;
+      const titleRow = hdr.querySelector(".title-row");
+      const actions = document.getElementById("header-actions");
+      const hdrRect = hdr.getBoundingClientRect();
+      const rowRect = titleRow ? titleRow.getBoundingClientRect() : null;
+      const actRect = actions ? actions.getBoundingClientRect() : null;
+      const padTop = parseFloat(getComputedStyle(hdr).paddingTop) || 10;
+      const topGap = rowRect ? Math.max(padTop, rowRect.top - hdrRect.top) : padTop;
+      const bottomEdge = Math.max(
+        rowRect ? rowRect.bottom : 0,
+        actRect ? actRect.bottom : 0
+      );
+      if (bottomEdge > 0) {
+        return Math.ceil(bottomEdge + topGap);
+      }
+      return 52;
+    }
+
+    async function toggleCompactMode() {
+      const next = !isCompact;
+      const compactTargetCssH = next ? measureCompactHeightCss() : null;
+      isCompact = next;
+      updateCompactButtonMeta(next);
+      if (compactFallbackTimer) {
+        clearTimeout(compactFallbackTimer);
+        compactFallbackTimer = null;
+      }
+
+      const shell = document.querySelector(".app-shell");
+      const subCount = document.getElementById("subtitle-count");
+      const compactSum = document.getElementById("compact-summary");
+      clearCountFlipStyles();
+
+      if (next) {
+        // Measure subtitle-count's starting rect on line 2 BEFORE collapsing
+        const fromRect = subCount ? subCount.getBoundingClientRect() : null;
+        if (shell) {
+          shell.classList.remove("compact", "compact-entering", "compact-entering-active");
+          shell.classList.add("compact-leaving");
+        }
+        document.body.classList.add("compact");
+
+        if (compactSum && fromRect && fromRect.width > 0) {
+          const slot = document.getElementById("title-meta-slot");
+          const slotRect = slot ? slot.getBoundingClientRect() : compactSum.getBoundingClientRect();
+          const targetLeft = slotRect.left;
+          const targetCenterY = slotRect.top + slotRect.height / 2;
+          const fromCenterY = fromRect.top + fromRect.height / 2;
+          const dx = fromRect.left - targetLeft;
+          const dy = fromCenterY - targetCenterY;
+
+          compactSum.style.transition = "none";
+          compactSum.style.transform = `translate3d(${dx}px, calc(-50% + ${dy}px), 0) scale(0.92)`;
+          compactSum.style.opacity = "1";
+          void compactSum.offsetWidth;
+          compactSum.style.transition =
+            "transform 0.21s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease";
+          compactSum.style.transform = "translate3d(0, -50%, 0) scale(1)";
+        }
+      } else {
+        // Measure compact-summary's starting rect on line 1 BEFORE expanding
+        const fromRect = compactSum ? compactSum.getBoundingClientRect() : null;
+        document.body.classList.remove("compact");
+        if (shell) {
+          shell.classList.remove("compact", "compact-leaving");
+          shell.classList.add("compact-entering");
+        }
+
+        if (subCount && fromRect && fromRect.width > 0) {
+          const toRect = subCount.getBoundingClientRect();
+          if (toRect.width > 0) {
+            const dx = fromRect.left - toRect.left;
+            const dy = fromRect.top + fromRect.height / 2 - (toRect.top + toRect.height / 2);
+            subCount.style.transition = "none";
+            subCount.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.08)`;
+            subCount.style.opacity = "1";
+            void subCount.offsetWidth;
+            subCount.style.transition = "transform 0.21s cubic-bezier(0.22, 1, 0.36, 1)";
+            subCount.style.transform = "translate3d(0, 0, 0) scale(1)";
+          }
+        }
+
+        if (shell) {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              if (shell.classList.contains("compact-entering")) {
+                shell.classList.add("compact-entering-active");
+              }
+            });
+          });
+        }
+      }
+
+      compactFallbackTimer = setTimeout(() => {
+        applyCompactUi(isCompact);
+      }, 280);
+
+      try {
+        const res = await window.pywebview?.api?.toggle_compact(compactTargetCssH);
+        if (res && typeof res.compact === "boolean") {
+          isCompact = res.compact;
+          if (!res.animating) {
+            applyCompactUi(res.compact);
+          }
+        }
+      } catch (_e) {
+        applyCompactUi(isCompact);
+      }
+    }
+
+    function openCloseModal() {
+      const backdrop = document.getElementById("close-modal-backdrop");
+      if (backdrop) backdrop.classList.remove("hidden");
+    }
+
+    function dismissCloseModal() {
+      const backdrop = document.getElementById("close-modal-backdrop");
+      if (backdrop) backdrop.classList.add("hidden");
+    }
+
+    let updatePromptHandled = false;
+    let activeUpdateInfo = null;
+
+    function openUpdatePromptModal() {
+      const backdrop = document.getElementById("update-prompt-backdrop");
+      if (backdrop) backdrop.classList.remove("hidden");
+    }
+
+    function dismissUpdatePromptModal() {
+      const backdrop = document.getElementById("update-prompt-backdrop");
+      if (backdrop) backdrop.classList.add("hidden");
+    }
+
+    window.__BOARD_SYNC_UPDATE__ = function (state) {
+      if (state.needUpdatePrompt && !updatePromptHandled) {
+        openUpdatePromptModal();
+      } else {
+        dismissUpdatePromptModal();
+      }
+      const uBanner = document.getElementById("update-banner");
+      const uText = document.getElementById("update-banner-text");
+      if (state.availableUpdate && state.availableUpdate.version && state.availableUpdate.url) {
+        activeUpdateInfo = state.availableUpdate;
+        if (uText) uText.textContent = `发现新版本 ${state.availableUpdate.version}`;
+        if (uBanner) uBanner.classList.remove("hidden");
+      } else {
+        activeUpdateInfo = null;
+        if (uBanner) uBanner.classList.add("hidden");
+      }
+    };
+
+    window.__BOARD_UI_COMPACT__ = applyCompactUi;
+
     const header = document.getElementById("board-header");
     header.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       if (e.target.closest("button, a, input")) return;
       e.preventDefault();
+      if (e.detail >= 2) {
+        toggleCompactMode();
+        return;
+      }
       if (window.pywebview && window.pywebview.api) {
         window.pywebview.api.start_drag();
       }
@@ -51,11 +257,60 @@
     document.getElementById("pin-btn").addEventListener("click", () => {
       window.pywebview?.api?.toggle_pin();
     });
+    document.getElementById("compact-btn").addEventListener("click", () => {
+      toggleCompactMode();
+    });
     document.getElementById("min-btn").addEventListener("click", () => {
       window.pywebview?.api?.minimize_board();
     });
-    document.getElementById("close-btn").addEventListener("click", () => {
-      window.pywebview?.api?.hide_board();
+    document.getElementById("close-btn").addEventListener("click", async () => {
+      try {
+        const res = await window.pywebview?.api?.request_close();
+        if (res && res.action === "ask") {
+          applyCompactUi(false);
+          openCloseModal();
+        }
+      } catch (_e) {
+        window.pywebview?.api?.hide_board();
+      }
+    });
+    document.getElementById("close-modal-cancel").addEventListener("click", dismissCloseModal);
+    document.getElementById("close-modal-backdrop").addEventListener("click", (e) => {
+      if (e.target === e.currentTarget) dismissCloseModal();
+    });
+    document.getElementById("close-modal-tray").addEventListener("click", () => {
+      const remember = !!document.getElementById("close-modal-remember")?.checked;
+      dismissCloseModal();
+      window.pywebview?.api?.confirm_close("tray", remember);
+    });
+    document.getElementById("close-modal-exit").addEventListener("click", () => {
+      const remember = !!document.getElementById("close-modal-remember")?.checked;
+      dismissCloseModal();
+      window.pywebview?.api?.confirm_close("exit", remember);
+    });
+    document.getElementById("update-prompt-accept").addEventListener("click", () => {
+      updatePromptHandled = true;
+      dismissUpdatePromptModal();
+      window.pywebview?.api?.set_update_preference(true);
+    });
+    document.getElementById("update-prompt-decline").addEventListener("click", () => {
+      updatePromptHandled = true;
+      dismissUpdatePromptModal();
+      window.pywebview?.api?.set_update_preference(false);
+    });
+    document.getElementById("update-banner-btn").addEventListener("click", () => {
+      if (activeUpdateInfo && activeUpdateInfo.url) {
+        window.pywebview?.api?.open_url(activeUpdateInfo.url);
+      }
+    });
+    document.getElementById("update-banner-close").addEventListener("click", () => {
+      const ver = activeUpdateInfo?.version || "";
+      const uBanner = document.getElementById("update-banner");
+      if (uBanner) uBanner.classList.add("hidden");
+      if (ver) window.pywebview?.api?.dismiss_update_banner(ver);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") dismissCloseModal();
     });
     document.getElementById("banner-btn").addEventListener("click", () => {
       window.pywebview?.api?.open_ucloud();
@@ -82,10 +337,19 @@
     const pinBtn = document.getElementById("pin-btn");
     if (state.topmost) {
       pinBtn.classList.add("pinned");
-      pinBtn.textContent = "已置顶";
+      pinBtn.setAttribute("aria-pressed", "true");
+      pinBtn.title = "已置顶（点击取消置顶）";
     } else {
       pinBtn.classList.remove("pinned");
-      pinBtn.textContent = "置顶";
+      pinBtn.setAttribute("aria-pressed", "false");
+      pinBtn.title = "置顶窗口";
+    }
+
+    if (typeof window.__BOARD_UI_COMPACT__ === "function" && typeof state.compact === "boolean") {
+      window.__BOARD_UI_COMPACT__(state.compact);
+    }
+    if (typeof window.__BOARD_SYNC_UPDATE__ === "function") {
+      window.__BOARD_SYNC_UPDATE__(state);
     }
 
     const badge = document.getElementById("status-badge");
@@ -119,12 +383,26 @@
     }
 
     const sub = document.getElementById("subtitle-text");
+    const subCount = document.getElementById("subtitle-count");
+    const subMeta = document.getElementById("subtitle-meta");
+    const compactSum = document.getElementById("compact-summary");
     if (state.lastError && state.authState !== "expired") {
-      sub.textContent = state.shortError || state.lastError;
+      if (subCount) subCount.textContent = "";
+      if (subMeta) subMeta.textContent = state.shortError || state.lastError;
       sub.classList.add("error");
     } else {
-      sub.textContent = `待办 ${state.assignments.length} 项 · 上次更新 ${state.lastSyncClock}`;
+      if (subCount) subCount.textContent = `待办 ${state.assignments.length} 项`;
+      if (subMeta) subMeta.textContent = ` · 上次更新 ${state.lastSyncClock}`;
       sub.classList.remove("error");
+    }
+    if (compactSum) {
+      if (state.authState === "expired") {
+        compactSum.textContent = "登录已过期";
+        compactSum.classList.add("error");
+      } else {
+        compactSum.textContent = `待办 ${state.assignments.length} 项`;
+        compactSum.classList.remove("error");
+      }
     }
   }
 

@@ -194,8 +194,9 @@ html, body {
 .title-row {
   display: flex;
   align-items: center;
-  gap: calc(8px * var(--s));
-  flex-wrap: wrap;
+  min-height: calc(28px * var(--s));
+  gap: calc(7px * var(--s));
+  flex-wrap: nowrap;
 }
 
 .app-title {
@@ -204,6 +205,19 @@ html, body {
   line-height: 1.25;
   color: var(--text-primary);
   margin: 0;
+  white-space: nowrap;
+  transform-origin: left center;
+  transition: transform 0.21s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.title-meta-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  transition: transform 0.21s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
 }
 
 .status-badge {
@@ -215,6 +229,10 @@ html, body {
   font-weight: 700;
   line-height: 1.3;
   white-space: nowrap;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.19s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+  will-change: transform, opacity;
 }
 
 .app-subtitle {
@@ -223,6 +241,23 @@ html, body {
   line-height: 1.35;
   color: var(--text-muted);
   word-break: break-word;
+  max-height: calc(36px * var(--s));
+  overflow: visible;
+  transition: max-height 0.2s cubic-bezier(0.22, 1, 0.36, 1), margin-top 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.subtitle-count {
+  display: inline-block;
+  will-change: transform, opacity;
+}
+
+.subtitle-meta {
+  display: inline-block;
+  white-space: pre;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.19s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+  will-change: transform, opacity;
 }
 
 .app-subtitle.error {
@@ -280,22 +315,275 @@ html, body {
 .btn-ghost:hover { background: var(--bg-btn-ghost-hover); }
 .btn-ghost:active { background: var(--bg-btn-ghost-active); }
 
-.btn-pin {
-  background: var(--bg-btn-ghost);
-  color: var(--text-secondary);
-  border-color: var(--border-color);
-  font-size: calc(11px * var(--s));
-  font-weight: 700;
-  height: calc(28px * var(--s));
-  padding: 0 calc(10px * var(--s));
+.btn-icon.btn-pin-icon {
+  background: transparent;
+  color: var(--text-muted);
+  border-color: transparent;
+  width: calc(26px * var(--s));
+  height: calc(26px * var(--s));
+  flex-shrink: 0;
 }
-.btn-pin:hover { background: var(--bg-btn-ghost-hover); }
-.btn-pin.pinned {
+.btn-icon.btn-pin-icon svg {
+  transform: rotate(35deg);
+  transition: transform 0.16s ease, color 0.12s ease;
+}
+.btn-icon.btn-pin-icon:hover {
+  background: var(--bg-btn-ghost-hover);
+  color: var(--text-primary);
+}
+.btn-icon.btn-pin-icon.pinned {
   background: var(--pin-active-bg);
   color: var(--pin-active-fg);
-  border-color: var(--pin-active-border);
 }
-.btn-pin.pinned:hover { background: var(--pin-active-hover); }
+.btn-icon.btn-pin-icon.pinned svg {
+  transform: rotate(0deg);
+}
+.btn-icon.btn-pin-icon.pinned:hover {
+  background: var(--pin-active-hover);
+}
+
+.btn-compact .compact-chevron {
+  transition: transform 0.18s ease;
+}
+
+.compact-summary {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translate3d(0, -50%, 0);
+  opacity: 0;
+  pointer-events: none;
+  font-size: calc(12px * var(--s));
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  will-change: transform, opacity;
+}
+.compact-summary.error {
+  color: var(--banner-err-fg);
+}
+
+/* Compact mini-bar mode */
+body.compact .edge-n,
+body.compact .edge-s,
+body.compact .edge-nw,
+body.compact .edge-ne,
+body.compact .edge-sw,
+body.compact .edge-se {
+  display: none;
+}
+
+.app-shell.compact {
+  background: var(--bg-card);
+}
+.app-header {
+  transition: border-color 0.18s ease;
+}
+.app-shell.compact .app-header,
+.app-shell.compact-leaving .app-header {
+  border-bottom-color: transparent;
+}
+.app-shell.compact .app-title,
+.app-shell.compact-leaving .app-title {
+  transform: scale(0.903);
+}
+.app-shell.compact .title-meta-slot,
+.app-shell.compact-leaving .title-meta-slot {
+  transform: translate3d(0, 0, 0);
+}
+.app-shell.compact .status-badge,
+.app-shell.compact-leaving .status-badge {
+  opacity: 0;
+  transform: translate3d(18px, 0, 0);
+  pointer-events: none;
+}
+.app-shell.compact .compact-summary,
+.app-shell.compact-leaving .compact-summary {
+  opacity: 1;
+}
+.app-shell.compact .app-subtitle,
+.app-shell.compact-leaving .app-subtitle {
+  max-height: 0;
+  margin-top: 0;
+  pointer-events: none;
+}
+.app-shell.compact .subtitle-meta,
+.app-shell.compact-leaving .subtitle-meta {
+  opacity: 0;
+  transform: translate3d(18px, 0, 0);
+}
+.app-shell.compact .subtitle-count,
+.app-shell.compact-leaving .subtitle-count {
+  opacity: 0;
+}
+.app-shell.compact .auth-banner,
+.app-shell.compact .update-banner,
+.app-shell.compact .scroll-area,
+.app-shell.compact .app-footer,
+.app-shell.compact .bottom-grip-bar {
+  display: none !important;
+}
+.app-shell.compact-leaving .auth-banner,
+.app-shell.compact-leaving .update-banner,
+.app-shell.compact-leaving .scroll-area,
+.app-shell.compact-leaving .app-footer,
+.app-shell.compact-leaving .bottom-grip-bar {
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+  transition: opacity 0.14s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.app-shell.compact-entering .auth-banner,
+.app-shell.compact-entering .update-banner,
+.app-shell.compact-entering .scroll-area,
+.app-shell.compact-entering .app-footer,
+.app-shell.compact-entering .bottom-grip-bar {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+.app-shell.compact-entering .subtitle-meta {
+  opacity: 0;
+  transform: translate3d(18px, 0, 0);
+}
+.app-shell.compact-entering.compact-entering-active .auth-banner,
+.app-shell.compact-entering.compact-entering-active .update-banner,
+.app-shell.compact-entering.compact-entering-active .scroll-area,
+.app-shell.compact-entering.compact-entering-active .app-footer,
+.app-shell.compact-entering.compact-entering-active .bottom-grip-bar {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Update notification banner & GitHub icon button */
+.update-banner {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-bottom: 1px solid var(--border-color);
+  padding: calc(6px * var(--s)) calc(12px * var(--s));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--s));
+  font-size: calc(11.5px * var(--s));
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.update-banner.hidden {
+  display: none;
+}
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: calc(4px * var(--s));
+  flex-shrink: 0;
+}
+.update-banner-btn {
+  background: var(--accent);
+  color: #FFFFFF;
+}
+.update-banner-btn:hover {
+  background: var(--accent-hover);
+}
+.btn-icon.update-banner-close {
+  width: calc(22px * var(--s));
+  height: calc(22px * var(--s));
+  background: transparent;
+  color: var(--accent-text);
+}
+.btn-icon.update-banner-close:hover {
+  background: var(--accent-soft-hover);
+}
+
+.btn-icon.github-icon-btn {
+  width: 24px;
+  height: 24px;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 6px;
+}
+.btn-icon.github-icon-btn:hover {
+  background: var(--bg-btn-ghost-hover);
+  color: var(--text-primary);
+}
+.app-shell.compact-entering.compact-entering-active .subtitle-meta {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1) 0.03s, opacity 0.18s ease 0.03s;
+}
+.app-shell.compact .btn-compact .compact-chevron,
+.app-shell.compact-leaving .btn-compact .compact-chevron {
+  transform: rotate(180deg);
+}
+
+/* Close confirmation modal */
+.close-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  background: rgba(15, 23, 42, 0.36);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.close-modal-backdrop.hidden {
+  display: none;
+}
+.close-modal {
+  width: 100%;
+  max-width: 320px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 16px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.close-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.close-modal-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.btn-icon.close-modal-x {
+  width: 24px;
+  height: 24px;
+  background: transparent;
+}
+.close-modal-desc {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.close-modal-remember {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.close-modal-remember input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+}
+.close-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
 
 .btn-icon {
   background: var(--bg-btn-ghost);

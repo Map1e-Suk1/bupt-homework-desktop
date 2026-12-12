@@ -2,6 +2,7 @@
   "use strict";
 
   let themeChoice = "system";
+  let closeActionChoice = "ask";
   let originalThemeChoice = "system";
   let originalOpacity = 0.98;
 
@@ -28,6 +29,13 @@
     themeChoice = val || "system";
     document.querySelectorAll("#theme-seg .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.getAttribute("data-theme-val") === themeChoice);
+    });
+  }
+
+  function updateCloseActionSeg(val) {
+    closeActionChoice = val === "tray" || val === "exit" ? val : "ask";
+    document.querySelectorAll("#close-action-seg .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-close-val") === closeActionChoice);
     });
   }
 
@@ -73,6 +81,12 @@
       });
     });
 
+    document.querySelectorAll("#close-action-seg .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        updateCloseActionSeg(btn.getAttribute("data-close-val"));
+      });
+    });
+
     const slider = document.getElementById("opacity-slider");
     const opVal = document.getElementById("opacity-val");
     slider.addEventListener("input", () => {
@@ -85,7 +99,14 @@
       window.pywebview?.api?.reset_board_position();
     });
 
-    ["tog-autostart", "tog-visible-start", "tog-topmost", "tog-hotkey", "tog-new-hw", "tog-cas", "tog-noproxy"].forEach(bindToggle);
+    ["tog-autostart", "tog-visible-start", "tog-topmost", "tog-hotkey", "tog-check-updates", "tog-new-hw", "tog-cas", "tog-noproxy"].forEach(bindToggle);
+
+    const githubBtn = document.getElementById("github-link-btn");
+    if (githubBtn) {
+      githubBtn.addEventListener("click", () => {
+        window.pywebview?.api?.open_github();
+      });
+    }
 
     const pollInput = document.getElementById("poll-input");
     pollInput.addEventListener("input", () => updatePollChips(pollInput.value.trim()));
@@ -301,6 +322,8 @@
       board_visible_on_start: getToggle("tog-visible-start"),
       board_topmost: getToggle("tog-topmost"),
       hotkey_enabled: getToggle("tog-hotkey"),
+      close_action: closeActionChoice,
+      check_updates: getToggle("tog-check-updates"),
       notify_new_homework: getToggle("tog-new-hw"),
       reminder_spec: document.getElementById("reminder-input").value,
       notify_auth_expired: getToggle("tog-cas"),
@@ -342,6 +365,12 @@
       setToggle("tog-visible-start", !!data.board_visible_on_start);
       setToggle("tog-topmost", !!data.board_topmost);
       setToggle("tog-hotkey", !!data.hotkey_enabled);
+      updateCloseActionSeg(data.close_action || "ask");
+      setToggle("tog-check-updates", data.check_updates !== false);
+      const updDesc = document.getElementById("update-desc");
+      if (updDesc && data.app_version) {
+        updDesc.textContent = `检测到 GitHub 新版本时推送桌面通知（当前版本 v${data.app_version}）`;
+      }
       setToggle("tog-new-hw", !!data.notify_new_homework);
       document.getElementById("reminder-input").value = data.reminder_spec || "48h, 24h, 6h, 1h";
       setToggle("tog-cas", !!data.notify_auth_expired);

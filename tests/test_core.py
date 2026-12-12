@@ -1024,6 +1024,49 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(deadline_gradient_color(0, is_dark=True), "#F87171")
         self.assertEqual(deadline_gradient_color(6 * 24 * 60, is_dark=True), "#34D399")
 
+    def test_version_comparison_and_update_notifications(self) -> None:
+        from app.version import APP_VERSION, is_newer_version, parse_version
+
+        self.assertEqual(parse_version("v1.0.4"), (1, 0, 4))
+        self.assertTrue(is_newer_version("v1.0.5", "1.0.4"))
+        self.assertTrue(is_newer_version("v1.1.0", "1.0.9"))
+        self.assertFalse(is_newer_version("v1.0.4", "1.0.4"))
+        self.assertFalse(is_newer_version("v1.0.3", "1.0.4"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = DataStore(Path(tmp))
+            self.assertTrue(store.config.check_updates)
+            self.assertFalse(store.config.update_prompt_asked)
+
+            updates: list[bool] = []
+            service = MonitorService(store, Path(tmp) / "icon.png", on_state_updated=lambda: updates.append(True))
+
+            # Before first-run prompt is answered, automatic check is skipped
+            res_skip = service.check_for_updates(manual=False)
+            self.assertTrue(res_skip.get("skipped"))
+
+            store.config.update_prompt_asked = True
+            fake_release = {
+                "version": "v9.9.9",
+                "name": "v9.9.9",
+                "url": "https://github.com/Map1e-Suk1/bupt-homework-desktop/releases/tag/v9.9.9",
+                "body": "New release",
+            }
+            with (
+                patch("app.monitor_service.fetch_latest_release", return_value=fake_release),
+                patch("app.monitor_service.send_windows_toast") as mock_toast,
+            ):
+                res1 = service.check_for_updates(manual=False)
+                self.assertTrue(res1.get("has_update"))
+                self.assertEqual(res1.get("current"), APP_VERSION)
+                self.assertEqual(store.state.last_notified_version, "v9.9.9")
+                self.assertEqual(mock_toast.call_count, 1)
+
+                # Second check for same version does not re-send toast
+                res2 = service.check_for_updates(manual=True)
+                self.assertTrue(res2.get("has_update"))
+                self.assertEqual(mock_toast.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,19 +20,35 @@
     <header class="app-header" id="board-header">
       <div class="header-left">
         <div class="title-row">
+          <button class="btn btn-icon btn-pin-icon" id="pin-btn" type="button" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 17v5"></path>
+              <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path>
+            </svg>
+          </button>
           <h1 class="app-title">BUPT作业看板</h1>
-          <span class="status-badge" id="status-badge">等待同步</span>
+          <span class="title-meta-slot" id="title-meta-slot">
+            <span class="status-badge" id="status-badge">等待同步</span>
+            <span class="compact-summary" id="compact-summary"></span>
+          </span>
         </div>
-        <div class="app-subtitle" id="subtitle-text">等待同步...</div>
+        <div class="app-subtitle" id="subtitle-text">
+          <span class="subtitle-count" id="subtitle-count">待办 0 项</span>
+          <span class="subtitle-meta" id="subtitle-meta"> · 等待同步...</span>
+        </div>
       </div>
       <div class="header-actions" id="header-actions">
-        <button class="btn btn-pin" id="pin-btn" type="button">置顶</button>
+        <button class="btn btn-icon btn-compact" id="compact-btn" type="button" title="收起为迷你条（双击标题栏可切换）" aria-label="收起为迷你条">
+          <svg class="compact-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 15 12 9 18 15"></polyline>
+          </svg>
+        </button>
         <button class="btn btn-icon" id="min-btn" type="button" title="最小化到托盘" aria-label="最小化">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <line x1="7" y1="12" x2="17" y2="12"></line>
           </svg>
         </button>
-        <button class="btn btn-icon close" id="close-btn" type="button" title="隐藏到托盘" aria-label="关闭">
+        <button class="btn btn-icon close" id="close-btn" type="button" title="关闭" aria-label="关闭">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <line x1="7" y1="7" x2="17" y2="17"></line>
             <line x1="17" y1="7" x2="7" y2="17"></line>
@@ -44,6 +60,19 @@
     <div class="auth-banner hidden" id="auth-banner">
       <span id="banner-text"></span>
       <button class="btn btn-sm" id="banner-btn" type="button">打开云邮</button>
+    </div>
+
+    <div class="update-banner hidden" id="update-banner">
+      <span id="update-banner-text">发现新版本</span>
+      <div class="update-banner-actions">
+        <button class="btn btn-sm update-banner-btn" id="update-banner-btn" type="button">前往下载</button>
+        <button class="btn btn-icon update-banner-close" id="update-banner-close" type="button" title="暂时忽略" aria-label="忽略">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="7" y1="7" x2="17" y2="17"></line>
+            <line x1="17" y1="7" x2="7" y2="17"></line>
+          </svg>
+        </button>
+      </div>
     </div>
 
     <main class="scroll-area" id="scroll-area">
@@ -59,6 +88,42 @@
     </footer>
     <div class="bottom-grip-bar" data-edge="bottom">
       <div class="bottom-grip-pill"></div>
+    </div>
+
+    <div class="close-modal-backdrop hidden" id="close-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="close-modal-title">
+      <div class="close-modal">
+        <div class="close-modal-header">
+          <div class="close-modal-title" id="close-modal-title">关闭 BUPT作业看板</div>
+          <button class="btn btn-icon close-modal-x" id="close-modal-cancel" type="button" title="取消" aria-label="取消">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="7" y1="7" x2="17" y2="17"></line>
+              <line x1="17" y1="7" x2="7" y2="17"></line>
+            </svg>
+          </button>
+        </div>
+        <div class="close-modal-desc">隐藏到系统托盘可继续在后台定时刷新作业并推送截止提醒。</div>
+        <label class="close-modal-remember">
+          <input type="checkbox" id="close-modal-remember" checked />
+          <span>记住我的选择（可在「设置」中随时修改）</span>
+        </label>
+        <div class="close-modal-actions">
+          <button class="btn btn-neutral" id="close-modal-exit" type="button">直接退出</button>
+          <button class="btn btn-primary" id="close-modal-tray" type="button">隐藏到托盘</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="close-modal-backdrop hidden" id="update-prompt-backdrop" role="dialog" aria-modal="true" aria-labelledby="update-prompt-title">
+      <div class="close-modal">
+        <div class="close-modal-header">
+          <div class="close-modal-title" id="update-prompt-title">接收新版本推送提醒？</div>
+        </div>
+        <div class="close-modal-desc">开启后将在后台静默检查 GitHub 新版本，有更新时推送桌面通知（默认开启，可随时在「设置」中修改）。</div>
+        <div class="close-modal-actions">
+          <button class="btn btn-neutral" id="update-prompt-decline" type="button">暂不开启</button>
+          <button class="btn btn-primary" id="update-prompt-accept" type="button">开启推送</button>
+        </div>
+      </div>
     </div>
   </div>
 

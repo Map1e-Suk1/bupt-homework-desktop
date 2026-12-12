@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -14,6 +16,7 @@ from app.monitor_service import MonitorService
 from app.ucloud_client import parse_datetime
 from app.ui_assets_server import UIAssetServer
 from app.ui_theme import classify_deadline, get_palette
+from app.version import APP_VERSION, is_newer_version
 from app.windows_integration import open_in_firefox
 from app.win32_window import (
     apply_dwm_chrome,
@@ -25,14 +28,17 @@ from app.win32_window import (
     configure_webview_low_memory,
     enforce_no_taskbar_button,
     force_foreground,
+    freeze_webview_layout,
     get_form_hwnd,
     get_monitor_work_rect,
     get_window_bounds,
+    get_window_dpi_scale,
     resume_webview,
     set_form_backgrounds,
     set_window_bounds,
     suspend_webview,
     trim_process_working_set,
+    unfreeze_webview_layout,
 )
 
 
@@ -157,6 +163,21 @@ class _BoardJsApi:
     def hide_board(self) -> None:
         self._owner.hide()
 
+    def toggle_compact(self, bar_css_height: float | None = None) -> dict[str, Any]:
+        return self._owner.toggle_compact(bar_css_height=bar_css_height)
+
+    def request_close(self) -> dict[str, Any]:
+        return self._owner.request_close()
+
+    def confirm_close(self, action: str, remember: bool = False) -> dict[str, Any]:
+        return self._owner.confirm_close(str(action or "tray"), bool(remember))
+
+    def set_update_preference(self, enabled: bool) -> dict[str, Any]:
+        return self._owner.set_update_preference(bool(enabled))
+
+    def dismiss_update_banner(self, version: str) -> None:
+        self._owner.dismiss_update_banner(str(version or ""))
+
     def open_ucloud(self) -> None:
         self._owner.on_open_ucloud()
 
@@ -217,6 +238,7 @@ class TrayPopupWindow:
     WIDTH = DEFAULT_WIDTH
     DEFAULT_HEIGHT = 560
     MIN_HEIGHT = 360
+    COMPACT_HEIGHT = 48
 
     def __init__(
         self,
@@ -226,6 +248,7 @@ class TrayPopupWindow:
         *,
         on_open_settings: Callable[[], None],
         on_open_ucloud: Callable[[], None],
+        on_quit: Callable[[], None] | None = None,
         ico_path: Path | None = None,
     ) -> None:
         self.store = store
@@ -233,10 +256,16 @@ class TrayPopupWindow:
         self.assets = assets
         self.on_open_settings = on_open_settings
         self.on_open_ucloud = on_open_ucloud
+        self.on_quit = on_quit
         self.ico_path = ico_path
 
         self.visible = False
         self.expanded_id: str | None = None
+        self._compact = False
+        self._compact_animating = False
+        self._compact_anim_seq = 0
+        self._compact_anim_lock = threading.Lock()
+        self._dismissed_update_version = ""
         self._allow_close = False
         self._native_hooked = False
         self._drop_hooked = False
@@ -248,6 +277,7 @@ class TrayPopupWindow:
 
         self._cur_w = int(getattr(self.store.config, "board_width", self.DEFAULT_WIDTH) or self.DEFAULT_WIDTH)
         self._cur_h = int(self.store.config.board_height or self.DEFAULT_HEIGHT)
+        self._expanded_height = max(self.MIN_HEIGHT, self._cur_h)
         self._cur_x = int(self.store.config.board_x) if self.store.config.board_x is not None else 100
         self._cur_y = int(self.store.config.board_y) if self.store.config.board_y is not None else 100
 
@@ -319,6 +349,7 @@ class TrayPopupWindow:
                 form,
                 min_w=self.MIN_WIDTH,
                 min_h=self.MIN_HEIGHT,
+                get_min_height=self._current_min_height,
                 max_w_limit=1280,
                 allow_resize=True,
                 on_bounds_commit=self._on_bounds_commit,
@@ -378,12 +409,18 @@ class TrayPopupWindow:
         self._invoke_ui(lambda: suspend_webview(self._form))
         trim_process_working_set()
 
+    def _current_min_height(self) -> int:
+        return 40 if (self._compact or self._compact_animating) else self.MIN_HEIGHT
+
     def _on_bounds_commit(self, x: int, y: int, w: int, h: int) -> None:
-        self._cur_x, self._cur_y, self._cur_w, self._cur_h = x, y, w, h
+        self._cur_x, self._cur_y, self._cur_w = x, y, w
         self.store.config.board_x = x
         self.store.config.board_y = y
         self.store.config.board_width = w
-        self.store.config.board_height = h
+        if not self._compact and h >= self.MIN_HEIGHT:
+            self._cur_h = h
+            self._expanded_height = h
+            self.store.config.board_height = h
         self.store.save_config()
 
     def _restore_geometry_on_ui(self) -> None:
@@ -404,6 +441,8 @@ class TrayPopupWindow:
         set_window_bounds(self._form, nx, ny, nw, nh)
 
     def reset_position(self) -> None:
+        self._compact = False
+        self._expanded_height = self.DEFAULT_HEIGHT
         self.store.config.board_x = None
         self.store.config.board_y = None
         self.store.config.board_width = self.DEFAULT_WIDTH
@@ -411,6 +450,183 @@ class TrayPopupWindow:
         self.store.save_config()
         self.ensure_native_setup()
         self._invoke_ui(self._restore_geometry_on_ui)
+        self.refresh_view(force_rebuild=False)
+
+    def set_compact(
+        self,
+        compact: bool,
+        bar_css_height: float | None = None,
+        *,
+        animate: bool = True,
+    ) -> dict[str, Any]:
+        target_compact = bool(compact)
+        self.ensure_native_setup()
+
+        with self._compact_anim_lock:
+            self._compact_anim_seq += 1
+            anim_seq = self._compact_anim_seq
+
+        state_box: dict[str, Any] = {}
+
+        def _capture_and_plan() -> None:
+            if self._form is None:
+                return
+            bx, by, bw, bh = get_window_bounds(self._form)
+            hwnd = get_form_hwnd(self._form)
+            dpi = get_window_dpi_scale(hwnd)
+            if target_compact:
+                if not self._compact and bh >= self.MIN_HEIGHT:
+                    self._expanded_height = bh
+                    self._cur_h = bh
+                    self.store.config.board_height = bh
+                css_h = max(44.0, float(bar_css_height or self.COMPACT_HEIGHT))
+                nc_h = 0
+                try:
+                    nc_h = max(0, bh - int(self._form.ClientSize.Height))
+                except Exception:
+                    nc_h = 0
+                compact_px = max(44, int(round(css_h * dpi)) + nc_h)
+                tx, ty, tw, th = bx, by, bw, compact_px
+            else:
+                restore_h = max(
+                    self.MIN_HEIGHT,
+                    int(self._expanded_height or self.store.config.board_height or self.DEFAULT_HEIGHT),
+                )
+                tx, ty, tw, th = clamp_bounds_to_monitors(bx, by, bw, restore_h)
+            state_box["bounds"] = (bx, by, bw, bh, tx, ty, tw, th)
+
+        self._invoke_ui(_capture_and_plan, wait=True)
+        bounds = state_box.get("bounds")
+        self._compact = target_compact
+        if not bounds:
+            return {"ok": True, "compact": self._compact, "animating": False}
+
+        bx, by, bw, bh, tx, ty, tw, th = bounds
+        self._cur_x, self._cur_y, self._cur_w = tx, ty, tw
+        if not target_compact:
+            self._cur_h = th
+
+        if not animate or (abs(bh - th) < 4 and abs(by - ty) < 2):
+            self._compact_animating = False
+            self._invoke_ui(lambda: self._form is not None and set_window_bounds(self._form, tx, ty, tw, th), wait=True)
+            self._eval_js_async(
+                f"window.__BOARD_COMPACT_DONE__ && window.__BOARD_COMPACT_DONE__({json.dumps(target_compact)})"
+            )
+            return {"ok": True, "compact": self._compact, "animating": False}
+
+        self._compact_animating = True
+        frozen_h = max(bh, th)
+
+        def _prepare_freeze() -> None:
+            if self._form is not None:
+                freeze_webview_layout(self._form, tw, frozen_h)
+
+        self._invoke_ui(_prepare_freeze, wait=True)
+
+        def _animate_worker() -> None:
+            winmm = None
+            try:
+                winmm = ctypes.windll.winmm
+                winmm.timeBeginPeriod(1)
+            except Exception:
+                winmm = None
+            try:
+                duration = 0.20
+                start_t = time.perf_counter()
+                last_h = bh
+                last_y = by
+                while True:
+                    with self._compact_anim_lock:
+                        if anim_seq != self._compact_anim_seq:
+                            return
+                    if not self.visible or self._allow_close or self._form is None:
+                        self._compact_animating = False
+                        self._invoke_ui(lambda: self._form is not None and unfreeze_webview_layout(self._form))
+                        return
+                    elapsed = time.perf_counter() - start_t
+                    progress = min(1.0, elapsed / duration)
+                    # Ease-out cubic for crisp deceleration
+                    eased = 1.0 - (1.0 - progress) ** 3
+                    cur_y = int(round(by + (ty - by) * eased))
+                    cur_h = int(round(bh + (th - bh) * eased))
+                    if cur_h != last_h or cur_y != last_y or progress >= 1.0:
+                        last_h, last_y = cur_h, cur_y
+                        self._invoke_ui(
+                            lambda y=cur_y, h=cur_h: self._form is not None and set_window_bounds(self._form, tx, y, tw, h),
+                            wait=True,
+                        )
+                    if progress >= 1.0:
+                        break
+                    time.sleep(0.005)
+
+                with self._compact_anim_lock:
+                    if anim_seq != self._compact_anim_seq:
+                        return
+                    self._compact_animating = False
+
+                def _finish_ui() -> None:
+                    if self._form is not None:
+                        set_window_bounds(self._form, tx, ty, tw, th)
+                        unfreeze_webview_layout(self._form)
+
+                self._invoke_ui(_finish_ui, wait=True)
+                self._eval_js_async(
+                    f"window.__BOARD_COMPACT_DONE__ && window.__BOARD_COMPACT_DONE__({json.dumps(target_compact)})"
+                )
+            finally:
+                if winmm is not None:
+                    try:
+                        winmm.timeEndPeriod(1)
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_animate_worker, daemon=True).start()
+        return {"ok": True, "compact": self._compact, "animating": True}
+
+    def toggle_compact(self, bar_css_height: float | None = None) -> dict[str, Any]:
+        return self.set_compact(not self._compact, bar_css_height=bar_css_height)
+
+    def _trigger_quit(self) -> None:
+        if self.on_quit is not None:
+            threading.Thread(target=self.on_quit, daemon=True).start()
+        else:
+            self.force_close()
+
+    def request_close(self) -> dict[str, Any]:
+        action = str(getattr(self.store.config, "close_action", "ask") or "ask").strip().lower()
+        if action == "tray":
+            self.hide()
+            return {"action": "tray"}
+        if action == "exit":
+            self._trigger_quit()
+            return {"action": "exit"}
+        if self._compact:
+            self.set_compact(False)
+        return {"action": "ask", "compact": self._compact}
+
+    def confirm_close(self, action: str, remember: bool = False) -> dict[str, Any]:
+        normalized = "exit" if str(action or "").strip().lower() == "exit" else "tray"
+        if remember:
+            self.store.config.close_action = normalized
+            self.store.save_config()
+        if normalized == "exit":
+            self._trigger_quit()
+        else:
+            self.hide()
+        return {"ok": True, "action": normalized, "remembered": bool(remember)}
+
+    def set_update_preference(self, enabled: bool) -> dict[str, Any]:
+        self.store.config.check_updates = bool(enabled)
+        self.store.config.update_prompt_asked = True
+        self.store.save_config()
+        if enabled:
+            self.service.check_for_updates_async()
+        self.refresh_view(force_rebuild=False)
+        return {"ok": True, "check_updates": bool(enabled)}
+
+    def dismiss_update_banner(self, version: str) -> None:
+        self._dismissed_update_version = str(version or "").strip()
+        self.refresh_view(force_rebuild=False)
 
     def _apply_chrome_on_ui(self, *, force: bool = False) -> bool:
         if self._form is None:
@@ -555,9 +771,23 @@ class TrayPopupWindow:
         if effective_auth_state == "unconfigured" and auth.unipus_auth_state == "ok":
             effective_auth_state = "ok"
 
+        available_update = None
+        if bool(getattr(self.store.config, "check_updates", True)):
+            info = getattr(state, "latest_version_info", None)
+            if isinstance(info, dict):
+                ver = str(info.get("version") or "").strip()
+                url = str(info.get("url") or "").strip()
+                if ver and url and ver != self._dismissed_update_version and is_newer_version(ver, APP_VERSION):
+                    available_update = {"version": ver, "url": url}
+
         return {
             "theme": pal.name,
             "topmost": bool(self.store.config.board_topmost),
+            "compact": bool(self._compact),
+            "closeAction": str(getattr(self.store.config, "close_action", "ask") or "ask"),
+            "appVersion": APP_VERSION,
+            "needUpdatePrompt": not bool(getattr(self.store.config, "update_prompt_asked", False)),
+            "availableUpdate": available_update,
             "authState": effective_auth_state,
             "unipusAuthState": auth.unipus_auth_state,
             "lastError": state.last_error or "",
@@ -748,6 +978,8 @@ class TrayPopupWindow:
     def show(self, focus_id: str | None = None) -> None:
         if focus_id is not None:
             self.expanded_id = focus_id
+            if self._compact:
+                self._compact = False
         self._cancel_suspend_timer()
         self.ensure_native_setup()
         was_visible = self.visible
@@ -758,8 +990,9 @@ class TrayPopupWindow:
                 return
             resume_webview(self._form)
             configure_webview_low_memory(self._form)
-            if not was_visible:
-                self._restore_geometry_on_ui()
+            if not was_visible or (focus_id is not None):
+                if not self._compact:
+                    self._restore_geometry_on_ui()
             self._apply_chrome_on_ui(force=True)
             self._form.Show()
             hwnd = get_form_hwnd(self._form)
@@ -788,7 +1021,7 @@ class TrayPopupWindow:
                 try:
                     # Capture latest bounds cleanly before hiding
                     bx, by, bw, bh = get_window_bounds(self._form)
-                    if bw >= self.MIN_WIDTH and bh >= self.MIN_HEIGHT:
+                    if bw >= self.MIN_WIDTH and (self._compact or bh >= self.MIN_HEIGHT):
                         self._on_bounds_commit(bx, by, bw, bh)
                 except Exception:
                     pass

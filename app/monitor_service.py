@@ -15,6 +15,7 @@ from app.unipus_client import (
     UnipusClient,
     login_unipus_with_password,
 )
+from app.version import APP_VERSION, GITHUB_RELEASES_URL, fetch_latest_release, is_newer_version
 from app.windows_integration import UCLOUD_URL, send_windows_toast
 
 
@@ -39,6 +40,8 @@ class MonitorService:
         self._unipus_reauth_lock = threading.Lock()
         self._unipus_reauth_blocked_until: float = 0.0
         self._last_unipus_reauth_error: str = ""
+        self._update_lock = threading.Lock()
+        self._last_update_check_mono: float = 0.0
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -267,17 +270,85 @@ class MonitorService:
         else:
             # Let local countdown & reminders still tick every 60s
             self.evaluate_reminders()
+        self.check_for_updates_async()
 
         ticks = 0
         while not self._stop_event.wait(60.0):
             ticks += 1
             self.evaluate_reminders()
             self.on_state_updated()
+            self.check_for_updates_async()
             interval = max(1, int(self.store.config.refresh_interval_minutes or 30))
             if ticks >= interval:
                 ticks = 0
                 if self.has_any_auth_source():
                     self.refresh_now_async()
+
+    def check_for_updates(self, *, manual: bool = False) -> dict[str, Any]:
+        with self._update_lock:
+            if not manual:
+                if not bool(getattr(self.store.config, "check_updates", True)):
+                    return {"ok": True, "skipped": True, "has_update": False}
+                if not bool(getattr(self.store.config, "update_prompt_asked", False)):
+                    return {"ok": True, "skipped": True, "has_update": False}
+                now_mono = time.monotonic()
+                if self._last_update_check_mono > 0 and (now_mono - self._last_update_check_mono) < 6 * 3600.0:
+                    return {"ok": True, "throttled": True, "has_update": False}
+                self._last_update_check_mono = now_mono
+
+            info = fetch_latest_release(
+                disable_system_proxy=bool(self.store.config.disable_system_proxy),
+            )
+            if not info:
+                return {"ok": False, "error": "无法连接到 GitHub 检查更新"}
+
+            latest_ver = str(info.get("version") or "").strip()
+            latest_url = str(info.get("url") or GITHUB_RELEASES_URL).strip()
+            if is_newer_version(latest_ver, APP_VERSION):
+                self.store.state.latest_version_info = {
+                    "version": latest_ver,
+                    "name": str(info.get("name") or latest_ver),
+                    "url": latest_url,
+                }
+                if (
+                    bool(getattr(self.store.config, "check_updates", True))
+                    and self.store.state.last_notified_version != latest_ver
+                ):
+                    self.store.state.last_notified_version = latest_ver
+                    send_windows_toast(
+                        f"发现新版本 {latest_ver}",
+                        f"BUPT作业看板 {latest_ver} 已发布，点击前往 GitHub 下载更新。",
+                        icon_path=self.icon_path,
+                        launch_url=latest_url,
+                        action_label="前往下载",
+                    )
+                self.store.save_state()
+                self.on_state_updated()
+                return {
+                    "ok": True,
+                    "has_update": True,
+                    "current": APP_VERSION,
+                    "latest": latest_ver,
+                    "url": latest_url,
+                }
+
+            if self.store.state.latest_version_info:
+                self.store.state.latest_version_info = {}
+                self.store.save_state()
+            return {
+                "ok": True,
+                "has_update": False,
+                "current": APP_VERSION,
+                "latest": latest_ver,
+                "url": latest_url,
+            }
+
+    def check_for_updates_async(self, *, manual: bool = False) -> None:
+        threading.Thread(
+            target=self.check_for_updates,
+            kwargs={"manual": manual},
+            daemon=True,
+        ).start()
 
     def refresh_now_async(self) -> None:
         threading.Thread(target=self.refresh_now, daemon=True).start()

@@ -10,6 +10,7 @@ import webview
 from app.config_store import DataStore, format_reminder_spec, parse_reminder_spec
 from app.ui_assets_server import UIAssetServer
 from app.ui_theme import get_palette, is_windows_light_theme, resolve_theme_name
+from app.version import APP_VERSION, GITHUB_REPO_URL
 from app.win32_window import (
     apply_dwm_chrome,
     attach_frameless_resize_subclass,
@@ -63,6 +64,9 @@ class _SettingsJsApi:
         auth = self._owner.store.auth
         url = UCLOUD_URL if auth.auth_state != "ok" else (auth.home_url or UCLOUD_URL)
         open_in_firefox(url)
+
+    def open_github(self) -> None:
+        open_in_firefox(GITHUB_REPO_URL)
 
     def cancel_preview(self, orig_theme: str, orig_opacity: float) -> None:
         self._owner._cancel_and_hide(str(orig_theme or "system"), float(orig_opacity or 0.98))
@@ -295,6 +299,10 @@ class SettingsWindow:
             "board_visible_on_start": bool(cfg.board_visible_on_start),
             "board_topmost": bool(cfg.board_topmost),
             "hotkey_enabled": bool(cfg.hotkey_enabled),
+            "close_action": str(getattr(cfg, "close_action", "ask") or "ask"),
+            "check_updates": bool(getattr(cfg, "check_updates", True)),
+            "app_version": APP_VERSION,
+            "github_url": GITHUB_REPO_URL,
             "notify_new_homework": bool(cfg.notify_new_homework),
             "reminder_spec": format_reminder_spec(cfg.reminder_minutes),
             "notify_auth_expired": bool(cfg.notify_auth_expired),
@@ -353,6 +361,10 @@ class SettingsWindow:
         if theme_mode not in ("system", "light", "dark"):
             theme_mode = "system"
 
+        close_action = str(payload.get("close_action", "ask") or "ask").strip().lower()
+        if close_action not in ("ask", "tray", "exit"):
+            close_action = "ask"
+
         opacity = round(max(0.4, min(1.0, float(payload.get("board_opacity", 0.98)))), 2)
         autostart = bool(payload.get("autostart", False))
 
@@ -363,6 +375,9 @@ class SettingsWindow:
         cfg.board_visible_on_start = bool(payload.get("board_visible_on_start", True))
         cfg.board_topmost = bool(payload.get("board_topmost", False))
         cfg.hotkey_enabled = bool(payload.get("hotkey_enabled", True))
+        cfg.close_action = close_action
+        cfg.check_updates = bool(payload.get("check_updates", True))
+        cfg.update_prompt_asked = True
         cfg.notify_new_homework = bool(payload.get("notify_new_homework", True))
         cfg.reminder_minutes = minutes
         cfg.notify_auth_expired = bool(payload.get("notify_auth_expired", True))

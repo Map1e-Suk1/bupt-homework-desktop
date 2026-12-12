@@ -98,6 +98,9 @@ class AppConfig:
     autostart: bool = False
     disable_system_proxy: bool = False
     hotkey_enabled: bool = True
+    close_action: str = "ask"  # ask | tray | exit
+    check_updates: bool = True
+    update_prompt_asked: bool = False
 
 
 @dataclass
@@ -136,6 +139,8 @@ class AppState:
     details_cache: dict[str, Any] = field(default_factory=dict)
     last_refresh_at: str = ""
     last_error: str = ""
+    last_notified_version: str = ""
+    latest_version_info: dict[str, Any] = field(default_factory=dict)
 
 
 class DataStore:

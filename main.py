@@ -53,6 +53,7 @@ class HomeworkDesktopApp:
             self.assets_server,
             on_open_settings=lambda: self.settings_win.show(),
             on_open_ucloud=self.open_ucloud,
+            on_quit=self.quit,
             ico_path=self.ico_icon,
         )
         self.settings_win = SettingsWindow(
@@ -146,6 +147,8 @@ class HomeworkDesktopApp:
         else:
             self.hotkey.stop()
         self.service.evaluate_reminders()
+        if bool(getattr(self.store.config, "check_updates", True)):
+            self.service.check_for_updates_async()
 
     def _on_tray_left_click(self) -> None:
         self.tray_menu.hide()

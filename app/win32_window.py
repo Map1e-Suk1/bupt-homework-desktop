@@ -385,6 +385,7 @@ def attach_frameless_resize_subclass(
     *,
     min_w: int = 360,
     min_h: int = 360,
+    get_min_height: Callable[[], int] | None = None,
     max_w_limit: int = 1280,
     allow_resize: bool = True,
     on_bounds_commit: Callable[[int, int, int, int], None] | None = None,
@@ -439,8 +440,9 @@ def attach_frameless_resize_subclass(
                 mon_l, mon_top, mon_r, mon_bot = get_monitor_work_rect(cx, cy)
                 max_h = max(480, (mon_bot - mon_top) - 20)
                 max_w = max(min_w + 160, min(max_w_limit, (mon_r - mon_l) - 32))
+                eff_min_h = int(get_min_height()) if get_min_height is not None else int(min_h)
                 info.ptMinTrackSize.x = int(min_w)
-                info.ptMinTrackSize.y = int(min_h)
+                info.ptMinTrackSize.y = eff_min_h
                 info.ptMaxTrackSize.x = int(max_w) if allow_resize else int(info.ptMaxTrackSize.x)
                 info.ptMaxTrackSize.y = int(max_h) if allow_resize else int(info.ptMaxTrackSize.y)
             except Exception:
@@ -587,6 +589,69 @@ def resume_webview(form: Any) -> bool:
         return False
     try:
         core.Resume()
+        return True
+    except Exception:
+        return False
+
+
+def _get_webview_control(form: Any) -> Any:
+    if form is None:
+        return None
+    try:
+        browser = getattr(form, "browser", None)
+        wv = getattr(browser, "webview", None) if browser is not None else None
+        if wv is not None:
+            return wv
+    except Exception:
+        pass
+    try:
+        for ctrl in form.Controls:
+            if getattr(ctrl, "CoreWebView2", None) is not None:
+                return ctrl
+    except Exception:
+        pass
+    return None
+
+
+def freeze_webview_layout(form: Any, width: int, height: int) -> bool:
+    """Detach WebView2 Dock and hold a fixed size so parent Form resizes clip in DWM at 120Hz+ without reallocating Chromium swapchains."""
+    wv = _get_webview_control(form)
+    if wv is None:
+        return False
+    try:
+        import System.Drawing as Drawing
+        import System.Windows.Forms as WinForms
+
+        dock_none = getattr(WinForms.DockStyle, "None")
+        form.SuspendLayout()
+        if wv.Dock != dock_none:
+            wv.Dock = dock_none
+        wv.Location = Drawing.Point(0, 0)
+        target_w = max(1, int(width))
+        target_h = max(1, int(height))
+        if wv.Width != target_w or wv.Height != target_h:
+            wv.Size = Drawing.Size(target_w, target_h)
+        form.ResumeLayout(False)
+        return True
+    except Exception:
+        try:
+            form.ResumeLayout(False)
+        except Exception:
+            pass
+        return False
+
+
+def unfreeze_webview_layout(form: Any) -> bool:
+    """Restore WebView2 DockStyle.Fill after a smooth DWM height animation."""
+    wv = _get_webview_control(form)
+    if wv is None:
+        return False
+    try:
+        import System.Windows.Forms as WinForms
+
+        if wv.Dock != WinForms.DockStyle.Fill:
+            wv.Dock = WinForms.DockStyle.Fill
+        form.PerformLayout()
         return True
     except Exception:
         return False
