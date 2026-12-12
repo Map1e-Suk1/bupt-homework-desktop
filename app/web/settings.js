@@ -103,6 +103,8 @@
 
     document.getElementById("cas-login-btn").addEventListener("click", doCasLogin);
     document.getElementById("cas-clear-btn").addEventListener("click", doCasClear);
+    document.getElementById("unipus-login-btn").addEventListener("click", doUnipusLogin);
+    document.getElementById("unipus-clear-btn").addEventListener("click", doUnipusClear);
 
     document.getElementById("save-btn").addEventListener("click", saveAll);
   }
@@ -194,6 +196,96 @@
     }
   }
 
+  function updateUnipusUi(data, statusText, isError) {
+    const userEl = document.getElementById("unipus-username");
+    const pwdEl = document.getElementById("unipus-password");
+    const statusEl = document.getElementById("unipus-status-line");
+    const clearBtn = document.getElementById("unipus-clear-btn");
+    const loginBtn = document.getElementById("unipus-login-btn");
+
+    if (data) {
+      if (userEl && typeof data.unipus_username === "string") {
+        userEl.value = data.unipus_username;
+      }
+      if (pwdEl) {
+        pwdEl.value = "";
+        pwdEl.placeholder = data.unipus_has_password
+          ? "已加密保存（留空则使用已保存密码）"
+          : "U校园密码";
+      }
+      if (clearBtn) {
+        clearBtn.style.display = data.unipus_has_password ? "inline-flex" : "none";
+      }
+      if (loginBtn) {
+        loginBtn.textContent = data.unipus_auto_login ? "重新验证并更新" : "登录并接入 U校园";
+      }
+    }
+
+    if (statusEl) {
+      if (statusText) {
+        statusEl.textContent = statusText;
+        statusEl.style.color = isError ? "var(--banner-err-fg)" : "";
+      } else if (data && data.unipus_auto_login) {
+        if (data.unipus_auth_state === "expired" && data.unipus_last_error) {
+          statusEl.textContent = `U校园登录异常：${data.unipus_last_error}`;
+          statusEl.style.color = "var(--banner-err-fg)";
+        } else {
+          statusEl.textContent = `已接入 U校园账号 ${data.unipus_username}，支持自动静默续期`;
+          statusEl.style.color = "";
+        }
+      } else {
+        statusEl.textContent = "未接入 U校园（配置后将自动合并至待办看板）";
+        statusEl.style.color = "";
+      }
+    }
+  }
+
+  async function doUnipusLogin() {
+    const userEl = document.getElementById("unipus-username");
+    const pwdEl = document.getElementById("unipus-password");
+    const loginBtn = document.getElementById("unipus-login-btn");
+    const username = (userEl?.value || "").trim();
+    const password = pwdEl?.value || "";
+
+    if (!username) {
+      updateUnipusUi(null, "请先输入 U校园账号或手机号", true);
+      return;
+    }
+
+    const prevLabel = loginBtn ? loginBtn.textContent : "登录并接入 U校园";
+    if (loginBtn) {
+      loginBtn.disabled = true;
+      loginBtn.textContent = "登录中...";
+    }
+    updateUnipusUi(null, "正在连接 U校园认证...", false);
+
+    try {
+      const res = await window.pywebview.api.unipus_login(username, password);
+      if (res && res.ok) {
+        updateUnipusUi(res.data, res.message || "U校园登录成功", false);
+      } else {
+        updateUnipusUi(res?.data || null, res?.message || res?.error || "登录失败", true);
+        if (!res?.data && loginBtn) loginBtn.textContent = prevLabel;
+      }
+    } catch (e) {
+      updateUnipusUi(null, `登录失败：${String(e)}`, true);
+      if (loginBtn) loginBtn.textContent = prevLabel;
+    } finally {
+      if (loginBtn) loginBtn.disabled = false;
+    }
+  }
+
+  async function doUnipusClear() {
+    try {
+      const res = await window.pywebview.api.unipus_clear();
+      if (res && res.ok) {
+        updateUnipusUi(res.data, res.message || "已清除 U校园账密", false);
+      }
+    } catch (e) {
+      updateUnipusUi(null, `清除失败：${String(e)}`, true);
+    }
+  }
+
   function cancelAndHide() {
     window.pywebview?.api?.cancel_preview(originalThemeChoice, originalOpacity);
   }
@@ -261,6 +353,7 @@
 
       document.getElementById("sync-status-line").textContent = data.syncStatusText || "";
       updateCasUi(data, "", false);
+      updateUnipusUi(data, "", false);
       const errEl = document.getElementById("form-err");
       errEl.style.display = "none";
     },

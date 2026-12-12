@@ -67,6 +67,8 @@
   --status-err-fg: #991B1B;
   --status-warn-bg: #FEF3C7;
   --status-warn-fg: #92400E;
+  --unipus-bg: #EDE9FE;
+  --unipus-fg: #6D28D9;
   --input-bg: #F8FAFC;
   --input-border: #CBD5E1;
   --switch-off-bg: #CBD5E1;
@@ -118,6 +120,8 @@ html[data-theme="dark"] {
   --status-err-fg: #FCA5A5;
   --status-warn-bg: #453012;
   --status-warn-fg: #FCD34D;
+  --unipus-bg: #312156;
+  --unipus-fg: #C4B5FD;
   --input-bg: #151A24;
   --input-border: #364156;
   --switch-off-bg: #3B465B;
@@ -421,6 +425,30 @@ html, body {
   gap: calc(8px * var(--s));
 }
 
+.card-tags {
+  display: flex;
+  align-items: center;
+  gap: calc(5px * var(--s));
+  min-width: 0;
+  flex: 1;
+}
+
+.source-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius);
+  padding: calc(3px * var(--s)) calc(7px * var(--s));
+  font-size: calc(10px * var(--s));
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.source-unipus {
+  background: var(--unipus-bg);
+  color: var(--unipus-fg);
+}
+
 .course-tag {
   display: inline-block;
   background: var(--accent-soft);
@@ -437,9 +465,10 @@ html, body {
 
 .due-badge {
   display: inline-block;
-  border-radius: var(--radius);
-  padding: calc(3px * var(--s)) calc(8px * var(--s));
-  font-size: calc(10.5px * var(--s));
+  border: none;
+  background: transparent;
+  padding: calc(2px * var(--s)) 0;
+  font-size: calc(11px * var(--s));
   font-weight: 700;
   white-space: nowrap;
   flex-shrink: 0;
@@ -458,6 +487,53 @@ html, body {
   font-size: calc(11px * var(--s));
   color: var(--text-muted);
   line-height: 1.35;
+}
+
+.card-due-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--s));
+}
+
+.card-chevron {
+  width: calc(14px * var(--s));
+  height: calc(14px * var(--s));
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), color 0.14s ease;
+}
+.card:hover .card-chevron {
+  color: var(--text-secondary);
+}
+.card.expanded .card-chevron {
+  transform: rotate(180deg);
+  color: var(--accent-text);
+}
+
+.unipus-meta-list {
+  font-size: calc(11.5px * var(--s));
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.unipus-jump-link {
+  border: none;
+  background: transparent;
+  color: var(--unipus-fg);
+  font-family: var(--font-family);
+  font-size: calc(11.5px * var(--s));
+  font-weight: 700;
+  padding: calc(3px * var(--s)) calc(6px * var(--s));
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  outline: none;
+  transition: background-color 0.12s ease;
+}
+.unipus-jump-link:hover {
+  background: var(--unipus-bg);
 }
 
 /* Smooth GPU accordion without height/tearing glitches */
@@ -568,18 +644,65 @@ html, body {
   justify-content: flex-end;
 }
 
-/* Inline assignment submission panel */
-.submit-panel {
+.btn-submit-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(4px * var(--s));
+  border: none;
+  background: transparent;
+  color: var(--accent-text);
+  font-family: var(--font-family);
+  font-size: calc(11.5px * var(--s));
+  font-weight: 700;
+  padding: calc(3px * var(--s)) calc(6px * var(--s));
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  outline: none;
+  transition: background-color 0.12s ease;
+}
+
+.btn-submit-toggle:hover {
+  background: var(--accent-soft);
+}
+
+.btn-chevron {
+  width: calc(12px * var(--s));
+  height: calc(12px * var(--s));
+  flex-shrink: 0;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-submit-toggle.open .btn-chevron {
+  transform: rotate(180deg);
+}
+
+/* Inline assignment submission panel (same GPU accordion animation as cards) */
+.submit-panel-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.18s cubic-bezier(0.22, 1, 0.36, 1), margin-top 0.18s ease;
+  margin-top: 0;
+}
+
+.submit-panel-wrap.open {
+  grid-template-rows: 1fr;
   margin-top: calc(8px * var(--s));
+}
+
+.submit-panel-clip {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.submit-panel {
   padding-top: calc(8px * var(--s));
   border-top: 1px solid var(--border-color);
   display: flex;
   flex-direction: column;
   gap: calc(6px * var(--s));
-}
-
-.submit-panel[hidden] {
-  display: none;
 }
 
 .submit-textarea {

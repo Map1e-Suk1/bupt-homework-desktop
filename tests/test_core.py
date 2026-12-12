@@ -769,6 +769,261 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(len(store.state.assignments), 1)
             self.assertEqual(store.state.last_error, "")
 
+    def test_unipus_aes128_cbc_and_homework_parsing(self) -> None:
+        from app.unipus_client import (
+            UNIPUS_PORTAL_URL,
+            aes128_cbc_encrypt_hex,
+            parse_unipus_homework_payload,
+            resolve_unipus_url,
+        )
+
+        # NIST SP 800-38A F.2.1 AES-128-CBC first-block test vector
+        nist_key = bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c")
+        nist_iv = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+        # Plaintext "6bc1bee22e409f96e93d7e117393172a" -> encrypt via low-level block check
+        from app.unipus_client import _aes128_encrypt_block, _aes128_expand_key
+
+        rk = _aes128_expand_key(nist_key)
+        pt = bytes.fromhex("6bc1bee22e409f96e93d7e117393172a")
+        xored = bytes(pt[i] ^ nist_iv[i] for i in range(16))
+        self.assertEqual(
+            _aes128_encrypt_block(xored, rk).hex(),
+            "7649abac8119b246cee98e9b12e9197d",
+        )
+
+        # PKCS7 + uppercase hex output length (16 bytes -> 32 hex chars for <16 byte input)
+        enc = aes128_cbc_encrypt_hex("13800138000")
+        self.assertEqual(len(enc), 32)
+        self.assertEqual(enc, enc.upper())
+
+        # URL resolution
+        self.assertEqual(resolve_unipus_url(""), UNIPUS_PORTAL_URL)
+        self.assertEqual(
+            resolve_unipus_url("/app/homework/my-homework/do/123?from=home"),
+            "https://uai.unipus.cn/app/homework/my-homework/do/123?from=home",
+        )
+        self.assertEqual(
+            resolve_unipus_url("https://iwrite.unipus.cn/student"),
+            "https://iwrite.unipus.cn/student",
+        )
+
+        # Real student-aggregation payload schema
+        sample_payload = {
+            "code": 1,
+            "message": "success",
+            "data": {
+                "homework": {
+                    "total": 1,
+                    "items": [
+                        {
+                            "assignmentId": "1102791634180831153",
+                            "title": "Classification Writing",
+                            "type": "课后作业",
+                            "classes": [
+                                {"classId": "1853538525879795712", "className": "26秋新工科大学英语-A19"}
+                            ],
+                            "teacherName": "林旭",
+                            "endTime": 1797177599000,
+                            "detailSsoUrl": "/app/homework/my-homework/do/1102791634180831153?name=Classification+Writing&workType=2&versionId=1&from=home&umsiv=0",
+                            "platform": "UAI",
+                        }
+                    ],
+                }
+            },
+            "success": True,
+        }
+        parsed = parse_unipus_homework_payload(sample_payload)
+        self.assertEqual(len(parsed), 1)
+        item = parsed[0]
+        self.assertEqual(item["id"], "unipus:1102791634180831153")
+        self.assertEqual(item["source"], "unipus")
+        self.assertEqual(item["source_label"], "U校园")
+        self.assertEqual(item["course"], "26秋新工科大学英语-A19")
+        self.assertEqual(item["title"], "Classification Writing")
+        self.assertEqual(item["teacher"], "林旭")
+        self.assertEqual(item["homework_type"], "课后作业")
+        self.assertFalse(item["can_submit"])
+        self.assertEqual(
+            item["url"],
+            "https://uai.unipus.cn/app/homework/my-homework/do/1102791634180831153?name=Classification+Writing&workType=2&versionId=1&from=home&umsiv=0",
+        )
+
+    def test_unipus_login_protocol_and_datastore_dpapi(self) -> None:
+        from app.unipus_client import UnipusAuthError, login_unipus_with_password
+
+        class _MockResp:
+            def __init__(
+                self,
+                *,
+                status_code: int = 200,
+                headers: dict[str, str] | None = None,
+                cookies: dict[str, str] | None = None,
+                json_data: object = None,
+            ) -> None:
+                self.status_code = status_code
+                self.headers = headers or {}
+                self.cookies = cookies or {}
+                self._json = json_data
+
+            def json(self) -> object:
+                return self._json
+
+        class _MockUnipusSess:
+            def __init__(self, gets: list[_MockResp], posts: list[_MockResp]) -> None:
+                self._gets = list(gets)
+                self._posts = list(posts)
+                self.cookies: dict[str, str] = {}
+
+            def get(self, url: str, **kwargs: object) -> _MockResp:
+                resp = self._gets.pop(0)
+                if resp.cookies:
+                    self.cookies.update(resp.cookies)
+                return resp
+
+            def post(self, url: str, **kwargs: object) -> _MockResp:
+                return self._posts.pop(0)
+
+        jwt_tok = _make_jwt({"openId": "oid-999", "exp": 4102444800})
+        sess_ok = _MockUnipusSess(
+            gets=[
+                _MockResp(status_code=200),
+                _MockResp(
+                    status_code=302,
+                    headers={"Location": "https://uai.unipus.cn/portal"},
+                    cookies={"jwt": jwt_tok},
+                ),
+                _MockResp(
+                    status_code=200,
+                    json_data={
+                        "code": 1,
+                        "success": True,
+                        "value": {
+                            "userInfo": {"ssoId": "oid-999", "school": 8236, "name": "测试同学"}
+                        },
+                    },
+                ),
+            ],
+            posts=[
+                _MockResp(
+                    status_code=200,
+                    json_data={"code": "0", "rs": {"serviceTicket": "ST-UNI-1", "openid": "oid-999"}},
+                )
+            ],
+        )
+        res = login_unipus_with_password("13800138000", "Unipus#Pass", session=sess_ok)  # type: ignore[arg-type]
+        self.assertEqual(res.jwt, jwt_tok)
+        self.assertEqual(res.open_id, "oid-999")
+        self.assertEqual(res.school_id, "8236")
+
+        # Captcha error
+        sess_cap = _MockUnipusSess(
+            gets=[_MockResp(status_code=200)],
+            posts=[_MockResp(status_code=200, json_data={"code": "1506", "msg": "需要验证码"})],
+        )
+        with self.assertRaises(UnipusAuthError) as ctx_cap:
+            login_unipus_with_password("13800138000", "pwd", session=sess_cap)  # type: ignore[arg-type]
+        self.assertTrue(ctx_cap.exception.needs_captcha)
+
+        # DPAPI storage check
+        with tempfile.TemporaryDirectory() as tmp:
+            store = DataStore(Path(tmp))
+            store.set_unipus_credentials("13800138000", "Unipus#Secret!", enabled=True)
+            store.update_unipus_session(jwt=jwt_tok, open_id="oid-999", school_id="8236")
+            raw_json = store.auth_path.read_text(encoding="utf-8")
+            self.assertNotIn("Unipus#Secret!", raw_json)
+            self.assertNotIn(jwt_tok, raw_json)
+            self.assertEqual(store.get_unipus_credentials(), ("13800138000", "Unipus#Secret!"))
+            self.assertEqual(store.get_unipus_session(), (jwt_tok, "oid-999", "8236"))
+            store.clear_unipus_credentials()
+            self.assertFalse(store.has_unipus_configured())
+
+    def test_monitor_service_merges_ucloud_and_unipus_independently(self) -> None:
+        from app.unipus_client import UnipusAuthError, UnipusSession
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = DataStore(Path(tmp))
+            store.auth.authorization = "Bearer ucloud-tok"
+            store.set_unipus_credentials("13800138000", "uni-pass", enabled=True)
+            service = MonitorService(
+                store,
+                icon_path=Path(tmp) / "none.png",
+                on_state_updated=lambda: None,
+            )
+            service.client = MagicMock()
+            service.client.fetch_undone_assignments.return_value = [
+                {
+                    "id": "uc-1",
+                    "course": "线性代数",
+                    "title": "第3次作业",
+                    "deadline": "2026-12-15T23:59:00+08:00",
+                }
+            ]
+            service.unipus_client = MagicMock()
+            service.unipus_client.fetch_undone_assignments.side_effect = [
+                UnipusAuthError("U校园登录凭证已过期"),
+                [
+                    {
+                        "id": "unipus:110279",
+                        "course": "26秋新工科大学英语-A19",
+                        "title": "Classification Writing",
+                        "deadline": "2026-12-13T23:59:59+08:00",
+                        "source": "unipus",
+                        "source_label": "U校园",
+                        "url": "https://uai.unipus.cn/app/homework/my-homework/do/110279",
+                        "can_submit": False,
+                    }
+                ],
+            ]
+
+            new_uni_sess = UnipusSession(
+                jwt=_make_jwt({"openId": "oid-1", "exp": 4102444800}),
+                open_id="oid-1",
+                school_id="8236",
+            )
+            with (
+                patch(
+                    "app.monitor_service.login_unipus_with_password",
+                    return_value=new_uni_sess,
+                ) as mock_uni_login,
+                patch("app.monitor_service.send_windows_toast"),
+            ):
+                service.refresh_now()
+
+            mock_uni_login.assert_called_once()
+            self.assertEqual(len(store.state.assignments), 2)
+            # Earlier deadline (U校园 12-13) comes before UCloud (12-15)
+            self.assertEqual(store.state.assignments[0]["id"], "unipus:110279")
+            self.assertEqual(store.state.assignments[1]["id"], "uc-1")
+            self.assertEqual(store.state.last_error, "")
+
+            # Submitting a U校园 item must be blocked cleanly
+            blocked: dict[str, object] = {}
+            service.submit_assignment_async(
+                "unipus:110279",
+                "test",
+                [],
+                on_done=lambda ok, msg: blocked.update({"ok": ok, "msg": msg}),
+            )
+            self.assertEqual(blocked["ok"], False)
+            self.assertIn("U校园", str(blocked["msg"]))
+
+    def test_deadline_gradient_smooth_red_to_green(self) -> None:
+        from app.ui_theme import deadline_gradient_color
+
+        # Light theme: <= 0h is red, >= 6d is green, intermediate values vary smoothly
+        self.assertEqual(deadline_gradient_color(-30, is_dark=False), "#DC2626")
+        self.assertEqual(deadline_gradient_color(0, is_dark=False), "#DC2626")
+        self.assertEqual(deadline_gradient_color(6 * 24 * 60, is_dark=False), "#059669")
+        self.assertEqual(deadline_gradient_color(12 * 24 * 60, is_dark=False), "#059669")
+        c_1d = deadline_gradient_color(24 * 60, is_dark=False)
+        c_3d = deadline_gradient_color(3 * 24 * 60, is_dark=False)
+        c_5d = deadline_gradient_color(5 * 24 * 60, is_dark=False)
+        self.assertEqual(len({c_1d, c_3d, c_5d, "#DC2626", "#059669"}), 5)
+
+        # Dark theme endpoints
+        self.assertEqual(deadline_gradient_color(0, is_dark=True), "#F87171")
+        self.assertEqual(deadline_gradient_color(6 * 24 * 60, is_dark=True), "#34D399")
+
 
 if __name__ == "__main__":
     unittest.main()

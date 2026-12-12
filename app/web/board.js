@@ -132,7 +132,9 @@
     return (
       state.authState +
       "|" +
-      state.assignments.map((a) => `${a.id}:${a.course}:${a.title}:${a.deadline}`).join(";")
+      state.assignments
+        .map((a) => `${a.id}:${a.source || "ucloud"}:${a.course}:${a.title}:${a.deadline}:${a.url || ""}`)
+        .join(";")
     );
   }
 
@@ -310,16 +312,73 @@
     return null;
   }
 
+  function createChevronIcon(className) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", className);
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("aria-hidden", "true");
+    const poly = document.createElementNS(ns, "polyline");
+    poly.setAttribute("points", "4 6 8 10 12 6");
+    poly.setAttribute("stroke", "currentColor");
+    poly.setAttribute("stroke-width", "1.8");
+    poly.setAttribute("stroke-linecap", "round");
+    poly.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(poly);
+    return svg;
+  }
+
   function refreshSubmissionPanel(aid) {
     const box = document.querySelector(`.card[data-aid="${CSS.escape(aid)}"] .detail-box`);
     if (!box) return;
-    const rendered = buildSubmissionPanel(aid);
-    const old = box.querySelector(".submit-panel");
-    if (old) {
-      old.replaceWith(rendered);
-    } else {
-      box.appendChild(rendered);
+    const draft = getSubmissionDraft(aid);
+    const toggleBtn = box.querySelector(".btn-submit-toggle");
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("open", !!draft.open);
     }
+
+    let wrap = box.querySelector(".submit-panel-wrap");
+    if (!wrap) {
+      wrap = buildSubmissionPanelWrap(aid);
+      box.appendChild(wrap);
+      return;
+    }
+
+    const clip = wrap.querySelector(".submit-panel-clip");
+    if (!draft.open) {
+      wrap.classList.remove("open");
+      return;
+    }
+
+    if (clip) {
+      const rendered = buildSubmissionPanel(aid);
+      const old = clip.querySelector(".submit-panel");
+      if (old) {
+        old.replaceWith(rendered);
+      } else {
+        clip.appendChild(rendered);
+      }
+    }
+
+    if (!wrap.classList.contains("open")) {
+      requestAnimationFrame(() => {
+        if (getSubmissionDraft(aid).open) {
+          wrap.classList.add("open");
+        }
+      });
+    }
+  }
+
+  function buildSubmissionPanelWrap(aid) {
+    const draft = getSubmissionDraft(aid);
+    const wrap = document.createElement("div");
+    wrap.className = "submit-panel-wrap" + (draft.open ? " open" : "");
+    const clip = document.createElement("div");
+    clip.className = "submit-panel-clip";
+    clip.appendChild(buildSubmissionPanel(aid));
+    wrap.appendChild(clip);
+    return wrap;
   }
 
   function buildSubmissionPanel(aid) {
@@ -331,7 +390,6 @@
     panel.addEventListener("mousedown", (e) => e.stopPropagation());
 
     if (!draft.open) {
-      panel.hidden = true;
       return panel;
     }
 
@@ -568,6 +626,36 @@
   }
 
   function renderDetailInner(aid, detailBox) {
+    const item = findAssignment(aid);
+    if (item && item.source === "unipus") {
+      detailBox.innerHTML = "";
+      const meta = document.createElement("div");
+      meta.className = "unipus-meta-list";
+      const parts = [];
+      if (item.homeworkType) parts.push(`类型：${item.homeworkType}`);
+      if (item.teacher) parts.push(`教师：${item.teacher}`);
+      if (item.platform) parts.push(`平台：${item.platform}`);
+      meta.textContent = parts.length ? parts.join(" · ") : "来源：U校园 5.0 待办作业";
+      detailBox.appendChild(meta);
+
+      const actRow = document.createElement("div");
+      actRow.className = "detail-actions";
+      const jumpBtn = document.createElement("button");
+      jumpBtn.type = "button";
+      jumpBtn.className = "unipus-jump-link";
+      jumpBtn.textContent = "去U校园 ↗";
+      jumpBtn.title = item.url || "";
+      jumpBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (item.url) {
+          window.pywebview?.api?.open_url(item.url);
+        }
+      });
+      actRow.appendChild(jumpBtn);
+      detailBox.appendChild(actRow);
+      return;
+    }
+
     const detail = detailCache.get(aid);
     detailBox.innerHTML = "";
 
@@ -695,27 +783,33 @@
       }
     }
 
+    const draft = getSubmissionDraft(aid);
     const actRow = document.createElement("div");
     actRow.className = "detail-actions";
     const submitBtn = document.createElement("button");
     submitBtn.type = "button";
-    submitBtn.className = "btn btn-primary btn-sm";
-    submitBtn.textContent = "交作业";
+    submitBtn.className = "btn-submit-toggle" + (draft.open ? " open" : "");
+    const submitLabel = document.createElement("span");
+    submitLabel.textContent = "交作业";
+    submitBtn.appendChild(submitLabel);
+    submitBtn.appendChild(createChevronIcon("btn-chevron"));
     submitBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const draft = getSubmissionDraft(aid);
-      draft.open = !draft.open;
-      draft.confirming = false;
-      draft.status = "";
-      draft.statusType = "";
+      const curDraft = getSubmissionDraft(aid);
+      curDraft.open = !curDraft.open;
+      curDraft.confirming = false;
+      curDraft.status = "";
+      curDraft.statusType = "";
       refreshSubmissionPanel(aid);
     });
     actRow.appendChild(submitBtn);
     detailBox.appendChild(actRow);
-    detailBox.appendChild(buildSubmissionPanel(aid));
+    detailBox.appendChild(buildSubmissionPanelWrap(aid));
   }
 
   async function ensureDetailLoaded(aid) {
+    const item = findAssignment(aid);
+    if (item && item.source === "unipus") return;
     if (detailCache.has(aid) || loadingIds.has(aid)) return;
     loadingIds.add(aid);
     try {
@@ -823,8 +917,11 @@
       title.textContent = item.title || "";
 
       const due = document.createElement("div");
-      due.className = "card-due";
-      due.textContent = `截止时间：${item.dueClock}`;
+      due.className = "card-due card-due-row";
+      const dueText = document.createElement("span");
+      dueText.textContent = `截止时间：${item.dueClock}`;
+      due.appendChild(dueText);
+      due.appendChild(createChevronIcon("card-chevron"));
 
       const detailWrap = document.createElement("div");
       detailWrap.className = "card-detail-wrap";
@@ -916,6 +1013,11 @@
       lastDragHoverAid = null;
       if (!targetAid) {
         showBoardToast("请先展开或将文件拖到目标作业卡片上");
+        return;
+      }
+      const targetItem = findAssignment(targetAid);
+      if (targetItem && targetItem.source === "unipus") {
+        showBoardToast("U校园作业请点击「去U校园」在网页中完成");
         return;
       }
       const draft = getSubmissionDraft(targetAid);

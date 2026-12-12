@@ -49,7 +49,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="云邮作业看板",
+    name="BUPT作业看板",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -117,6 +117,15 @@ class AuthData:
     refresh_token_enc: str = ""
     role_identity: str = ""
     cas_auto_login: bool = False
+    unipus_username: str = ""
+    unipus_password_enc: str = ""
+    unipus_jwt_enc: str = ""
+    unipus_open_id: str = ""
+    unipus_school_id: str = ""
+    unipus_auto_login: bool = False
+    unipus_auth_state: str = "unconfigured"  # unconfigured | ok | expired
+    unipus_last_sync_at: str = ""
+    unipus_last_error: str = ""
 
 
 @dataclass
@@ -332,3 +341,94 @@ class DataStore:
             self.auth.force_renew = False
             self.save_auth()
             return tokens_changed
+
+    def has_unipus_credentials(self) -> bool:
+        with self._lock:
+            return bool(
+                self.auth.unipus_auto_login
+                and self.auth.unipus_username.strip()
+                and self.auth.unipus_password_enc.strip()
+            )
+
+    def has_unipus_configured(self) -> bool:
+        with self._lock:
+            return bool(
+                self.has_unipus_credentials()
+                or self.auth.unipus_jwt_enc.strip()
+            )
+
+    def set_unipus_credentials(self, username: str, password: str, *, enabled: bool = True) -> None:
+        """Encrypt and save U校园 (Unipus) credentials using Windows DPAPI."""
+        user = (username or "").strip()
+        if not user:
+            raise ValueError("U校园账号不能为空")
+        with self._lock:
+            self.auth.unipus_username = user
+            if password:
+                self.auth.unipus_password_enc = dpapi_encrypt(password)
+            elif not self.auth.unipus_password_enc:
+                raise ValueError("U校园密码不能为空")
+            self.auth.unipus_auto_login = bool(enabled)
+            self.save_auth()
+
+    def get_unipus_credentials(self) -> tuple[str, str]:
+        """Return (username, plaintext_password) for U校园 decrypted via Windows DPAPI."""
+        with self._lock:
+            if not self.has_unipus_credentials():
+                return "", ""
+            user = self.auth.unipus_username.strip()
+            enc = self.auth.unipus_password_enc.strip()
+        return user, dpapi_decrypt(enc)
+
+    def clear_unipus_credentials(self) -> None:
+        with self._lock:
+            self.auth.unipus_username = ""
+            self.auth.unipus_password_enc = ""
+            self.auth.unipus_jwt_enc = ""
+            self.auth.unipus_open_id = ""
+            self.auth.unipus_school_id = ""
+            self.auth.unipus_auto_login = False
+            self.auth.unipus_auth_state = "unconfigured"
+            self.auth.unipus_last_sync_at = ""
+            self.auth.unipus_last_error = ""
+            self.save_auth()
+
+    def get_unipus_session(self) -> tuple[str, str, str]:
+        """Return (jwt, open_id, school_id) for U校园 API requests."""
+        with self._lock:
+            enc = self.auth.unipus_jwt_enc.strip()
+            open_id = self.auth.unipus_open_id.strip()
+            school_id = self.auth.unipus_school_id.strip()
+        if not enc:
+            return "", open_id, school_id
+        try:
+            return dpapi_decrypt(enc), open_id, school_id
+        except Exception:
+            return "", open_id, school_id
+
+    def update_unipus_session(
+        self,
+        *,
+        jwt: str,
+        open_id: str = "",
+        school_id: str = "",
+    ) -> None:
+        """Persist encrypted U校园 JWT and openId/schoolId."""
+        with self._lock:
+            if jwt.strip():
+                self.auth.unipus_jwt_enc = dpapi_encrypt(jwt.strip())
+            if open_id.strip():
+                self.auth.unipus_open_id = open_id.strip()
+            if school_id.strip():
+                self.auth.unipus_school_id = school_id.strip()
+            self.auth.unipus_auth_state = "ok"
+            self.auth.unipus_last_sync_at = now_iso()
+            self.auth.unipus_last_error = ""
+            self.save_auth()
+
+    def mark_unipus_expired(self, error: str = "") -> None:
+        with self._lock:
+            self.auth.unipus_auth_state = "expired"
+            if error:
+                self.auth.unipus_last_error = error
+            self.save_auth()

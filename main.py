@@ -65,6 +65,8 @@ class HomeworkDesktopApp:
             on_opacity_preview=self.popup.apply_opacity,
             on_cas_login=self.service.login_with_cas_now,
             on_cas_clear=self._on_state_updated,
+            on_unipus_login=self.service.login_with_unipus_now,
+            on_unipus_clear=self.service.clear_unipus_account,
             ico_path=self.ico_icon,
         )
         self.tray_menu = TrayContextMenu(
@@ -112,9 +114,9 @@ class HomeworkDesktopApp:
             alert = self.store.auth.auth_state == "expired"
             count = len(self.store.state.assignments)
             title = (
-                f"云邮作业看板 ({count}项待办)"
+                f"BUPT作业看板 ({count}项待办)"
                 if not alert
-                else "云邮作业看板 (登录已过期)"
+                else "BUPT作业看板 (登录已过期)"
             )
             try:
                 if alert != self._last_tray_alert:
@@ -156,7 +158,7 @@ class HomeworkDesktopApp:
         self.tray = CustomTrayIcon(
             "bupt_homework_desktop",
             load_tray_image(PROJECT_DIR, badge_alert=self.store.auth.auth_state == "expired"),
-            "云邮作业看板",
+            "BUPT作业看板",
             on_left_click=self._on_tray_left_click,
             on_right_click=self._on_tray_right_click,
         )

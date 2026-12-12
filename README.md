@@ -1,4 +1,4 @@
-# BUPT 云邮作业桌面看板
+# BUPT作业看板
 
 此产物为完完全全的vibe coding产物，仍处在产品验证期，尚待完善功能。欢迎提建议 ~~这反重力额度怎么给这么少，****，完全不够蹬~~
 
@@ -76,7 +76,7 @@ python -m venv .venv
 .\.venv\Scripts\pyinstaller.exe --clean --noconfirm .\bupt_homework_desktop.spec
 ```
 
-构建完成后产物位于 `dist/云邮作业看板.exe`。打包后的程序将只读静态资源打入内部，所有个人登录凭证、配置及缓存会自动隔离保存在本机 `%LOCALAPPDATA%\BUPTHomeworkDesktop\data`（也可在 `.exe` 同级目录创建空文件 `.portable` 启用便携模式）。
+构建完成后产物位于 `dist/BUPT作业看板.exe`。打包后的程序将只读静态资源打入内部，所有个人登录凭证、配置及缓存会自动隔离保存在本机 `%LOCALAPPDATA%\BUPTHomeworkDesktop\data`（也可在 `.exe` 同级目录创建空文件 `.portable` 启用便携模式）。
 
 ## 项目结构
 

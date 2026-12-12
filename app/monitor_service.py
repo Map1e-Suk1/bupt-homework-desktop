@@ -9,6 +9,12 @@ from typing import Any, Callable
 from app.cas_auth import BuptCasLoginError, login_ucloud_with_cas, refresh_ucloud_token
 from app.config_store import DataStore, format_reminder_spec, now_iso
 from app.ucloud_client import AuthExpiredError, UcloudClient, parse_datetime
+from app.unipus_client import (
+    UNIPUS_PORTAL_URL,
+    UnipusAuthError,
+    UnipusClient,
+    login_unipus_with_password,
+)
 from app.windows_integration import UCLOUD_URL, send_windows_toast
 
 
@@ -23,21 +29,28 @@ class MonitorService:
     ) -> None:
         self.store = store
         self.client = UcloudClient(store)
+        self.unipus_client = UnipusClient(store)
         self.icon_path = icon_path
         self.on_state_updated = on_state_updated
         self._refresh_lock = threading.Lock()
         self._reauth_lock = threading.Lock()
         self._reauth_blocked_until: float = 0.0
         self._last_reauth_error: str = ""
+        self._unipus_reauth_lock = threading.Lock()
+        self._unipus_reauth_blocked_until: float = 0.0
+        self._last_unipus_reauth_error: str = ""
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def has_any_auth_source(self) -> bool:
+    def has_ucloud_auth_source(self) -> bool:
         return bool(
             self.store.auth.authorization
             or self.store.auth.blade_auth
             or self.store.has_cas_credentials()
         )
+
+    def has_any_auth_source(self) -> bool:
+        return bool(self.has_ucloud_auth_source() or self.store.has_unipus_configured())
 
     def _try_auto_reauth(self, *, force: bool = False) -> tuple[bool, str]:
         """Attempt silent re-authentication via saved refresh_token or DPAPI CAS credentials."""
@@ -148,6 +161,95 @@ class MonitorService:
         except Exception as exc:
             return False, str(exc)
 
+    def _try_unipus_auto_reauth(self, *, force: bool = False) -> tuple[bool, str]:
+        """Attempt silent re-authentication for U校园 via DPAPI-encrypted credentials."""
+        with self._unipus_reauth_lock:
+            now_mono = time.monotonic()
+            if not force and now_mono < self._unipus_reauth_blocked_until:
+                return False, self._last_unipus_reauth_error
+
+            if not self.store.has_unipus_credentials():
+                return False, ""
+
+            try:
+                username, password = self.store.get_unipus_credentials()
+                sess = login_unipus_with_password(
+                    username,
+                    password,
+                    disable_system_proxy=bool(self.store.config.disable_system_proxy),
+                )
+                self.store.update_unipus_session(
+                    jwt=sess.jwt,
+                    open_id=sess.open_id,
+                    school_id=sess.school_id,
+                )
+                self._unipus_reauth_blocked_until = 0.0
+                self._last_unipus_reauth_error = ""
+                return True, ""
+            except UnipusAuthError as exc:
+                cooldown = (
+                    1800.0
+                    if exc.invalid_credentials
+                    else (600.0 if exc.needs_captcha else 120.0)
+                )
+                self._unipus_reauth_blocked_until = time.monotonic() + cooldown
+                self._last_unipus_reauth_error = str(exc)
+                return False, str(exc)
+            except Exception as exc:
+                self._unipus_reauth_blocked_until = time.monotonic() + 120.0
+                self._last_unipus_reauth_error = f"U校园自动登录失败：{exc}"
+                return False, self._last_unipus_reauth_error
+
+    def login_with_unipus_now(
+        self,
+        username: str,
+        password: str,
+        *,
+        save_credentials: bool = True,
+    ) -> tuple[bool, str]:
+        """Interactive U校园 login triggered from Settings; saves DPAPI credentials on success."""
+        user = (username or "").strip()
+        pwd = password or ""
+        if not pwd and self.store.has_unipus_credentials():
+            saved_user, saved_pwd = self.store.get_unipus_credentials()
+            if not user:
+                user = saved_user
+            if user == saved_user:
+                pwd = saved_pwd
+
+        if not user or not pwd:
+            return False, "请输入完整的 U校园账号和密码"
+
+        try:
+            sess = login_unipus_with_password(
+                user,
+                pwd,
+                disable_system_proxy=bool(self.store.config.disable_system_proxy),
+            )
+            if save_credentials:
+                self.store.set_unipus_credentials(user, pwd, enabled=True)
+            self.store.update_unipus_session(
+                jwt=sess.jwt,
+                open_id=sess.open_id,
+                school_id=sess.school_id,
+            )
+            with self._unipus_reauth_lock:
+                self._unipus_reauth_blocked_until = 0.0
+                self._last_unipus_reauth_error = ""
+            self.on_state_updated()
+            self.refresh_now_async()
+            return True, "U校园登录成功，已接入待办看板并启用本地加密自动续期"
+        except Exception as exc:
+            return False, str(exc)
+
+    def clear_unipus_account(self) -> None:
+        self.store.clear_unipus_credentials()
+        self.store.state.assignments = [
+            x for x in self.store.state.assignments if x.get("source") != "unipus"
+        ]
+        self.store.save_state()
+        self.on_state_updated()
+
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
@@ -180,42 +282,103 @@ class MonitorService:
     def refresh_now_async(self) -> None:
         threading.Thread(target=self.refresh_now, daemon=True).start()
 
+    def _fetch_ucloud_with_reauth(self) -> list[dict[str, Any]]:
+        try:
+            return self.client.fetch_undone_assignments()
+        except AuthExpiredError as first_exc:
+            reauthed, reauth_err = self._try_auto_reauth()
+            if not reauthed:
+                if reauth_err:
+                    raise AuthExpiredError(reauth_err) from first_exc
+                raise
+            return self.client.fetch_undone_assignments()
+
+    def _fetch_unipus_with_reauth(self) -> list[dict[str, Any]]:
+        try:
+            return self.unipus_client.fetch_undone_assignments()
+        except UnipusAuthError as first_exc:
+            reauthed, reauth_err = self._try_unipus_auto_reauth()
+            if not reauthed:
+                if reauth_err:
+                    raise UnipusAuthError(reauth_err) from first_exc
+                raise
+            return self.unipus_client.fetch_undone_assignments()
+
+    @staticmethod
+    def _sort_merged_assignments(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        def _sort_key(it: dict[str, Any]) -> tuple[int, float, str, str]:
+            dt = parse_datetime(it.get("deadline"))
+            if dt is None:
+                return (1, float("inf"), str(it.get("course", "")), str(it.get("title", "")))
+            return (0, dt.timestamp(), str(it.get("course", "")), str(it.get("title", "")))
+
+        return sorted(items, key=_sort_key)
+
     def refresh_now(self) -> None:
         if not self._refresh_lock.acquire(blocking=False):
             return
         try:
-            try:
-                assignments = self.client.fetch_undone_assignments()
-            except AuthExpiredError as first_exc:
-                reauthed, reauth_err = self._try_auto_reauth()
-                if not reauthed:
-                    if reauth_err:
-                        raise AuthExpiredError(reauth_err) from first_exc
-                    raise
-                assignments = self.client.fetch_undone_assignments()
+            prev_ucloud = [
+                x for x in self.store.state.assignments if x.get("source") != "unipus"
+            ]
+            prev_unipus = [
+                x for x in self.store.state.assignments if x.get("source") == "unipus"
+            ]
 
-            self.store.state.assignments = assignments
-            self.store.state.last_refresh_at = now_iso()
-            self.store.state.last_error = ""
+            ucloud_configured = self.has_ucloud_auth_source()
+            unipus_configured = self.store.has_unipus_configured()
 
-            # Check for newly appeared assignments
-            self._handle_new_assignments(assignments)
+            ucloud_items = list(prev_ucloud) if ucloud_configured else []
+            unipus_items = list(prev_unipus) if unipus_configured else []
+            errors: list[str] = []
+            any_success = False
+
+            # 1) Fetch UCloud (if configured, or as default when nothing configured)
+            if ucloud_configured or not unipus_configured:
+                try:
+                    ucloud_items = self._fetch_ucloud_with_reauth()
+                    any_success = True
+                    if self.store.auth.auth_state != "ok":
+                        self.store.auth.auth_state = "ok"
+                        self.store.auth.auth_expired_notified = False
+                        self.store.auth.need_renew = False
+                        self.store.save_auth()
+                except AuthExpiredError as exc:
+                    errors.append(str(exc))
+                    self.store.mark_auth_expired(request_renew=True)
+                except Exception as exc:
+                    errors.append(f"刷新失败：{exc}")
+
+            # 2) Fetch U校园 (independently so one source never blocks the other)
+            if unipus_configured:
+                try:
+                    unipus_items = self._fetch_unipus_with_reauth()
+                    any_success = True
+                    self.store.auth.unipus_auth_state = "ok"
+                    self.store.auth.unipus_last_sync_at = now_iso()
+                    self.store.auth.unipus_last_error = ""
+                    self.store.save_auth()
+                except UnipusAuthError as exc:
+                    errors.append(f"U校园：{exc}")
+                    self.store.mark_unipus_expired(str(exc))
+                except Exception as exc:
+                    err_msg = f"U校园刷新失败：{exc}"
+                    errors.append(err_msg)
+                    self.store.auth.unipus_last_error = err_msg
+                    self.store.save_auth()
+
+            merged = self._sort_merged_assignments(ucloud_items + unipus_items)
+            if any_success or not unipus_configured:
+                self.store.state.assignments = merged
+            if any_success:
+                self.store.state.last_refresh_at = now_iso()
+                self._handle_new_assignments(merged)
+
+            self.store.state.last_error = "；".join(e for e in errors if e)
             self.store.save_state()
 
-            if self.store.auth.auth_state != "ok":
-                self.store.auth.auth_state = "ok"
-                self.store.auth.auth_expired_notified = False
-                self.store.auth.need_renew = False
-                self.store.save_auth()
-
-            self.evaluate_reminders()
-        except AuthExpiredError as exc:
-            self.store.state.last_error = str(exc)
-            self.store.save_state()
-            self.store.mark_auth_expired(request_renew=True)
-        except Exception as exc:
-            self.store.state.last_error = f"刷新失败：{exc}"
-            self.store.save_state()
+            if any_success:
+                self.evaluate_reminders()
         finally:
             self._refresh_lock.release()
             self.on_state_updated()
@@ -239,21 +402,29 @@ class MonitorService:
             one = new_items[0]
             due = one.get("deadline", "")
             due_str = parse_datetime(due).strftime("%m-%d %H:%M") if due and parse_datetime(due) else "未知"
+            is_unipus = one.get("source") == "unipus"
+            prefix = "U校园 · " if is_unipus else ""
+            launch_url = (
+                str(one.get("url") or UNIPUS_PORTAL_URL)
+                if is_unipus
+                else (self.store.auth.home_url or UCLOUD_URL)
+            )
             send_windows_toast(
-                f"新作业：{one.get('course', '')}",
+                f"新作业：{prefix}{one.get('course', '')}",
                 f"{one.get('title', '')}\n截止时间：{due_str}",
                 icon_path=self.icon_path,
-                launch_url=self.store.auth.home_url or UCLOUD_URL,
-                action_label="打开云邮",
+                launch_url=launch_url,
+                action_label="打开 U校园" if is_unipus else "打开云邮",
             )
         else:
             titles = "、".join(str(x.get("title", "")) for x in new_items[:3])
+            all_unipus = all(x.get("source") == "unipus" for x in new_items)
             send_windows_toast(
                 f"发现 {len(new_items)} 项新作业",
                 titles + (" 等" if len(new_items) > 3 else ""),
                 icon_path=self.icon_path,
-                launch_url=self.store.auth.home_url or UCLOUD_URL,
-                action_label="打开云邮",
+                launch_url=UNIPUS_PORTAL_URL if all_unipus else (self.store.auth.home_url or UCLOUD_URL),
+                action_label="打开 U校园" if all_unipus else "打开云邮",
             )
 
     def evaluate_reminders(self) -> None:
@@ -291,12 +462,19 @@ class MonitorService:
             lead_label = format_reminder_spec([tightest])
             course = item.get("course", "")
             title = item.get("title", "")
+            is_unipus = item.get("source") == "unipus"
+            tag_prefix = "U校园 · " if is_unipus else ""
+            launch_url = (
+                str(item.get("url") or UNIPUS_PORTAL_URL)
+                if is_unipus
+                else (self.store.auth.home_url or UCLOUD_URL)
+            )
             send_windows_toast(
                 f"作业临近截止（剩余不足 {lead_label}）",
-                f"[{course}] {title}\n截止：{dl.strftime('%m-%d %H:%M')}",
+                f"[{tag_prefix}{course}] {title}\n截止：{dl.strftime('%m-%d %H:%M')}",
                 icon_path=self.icon_path,
-                launch_url=self.store.auth.home_url or UCLOUD_URL,
-                action_label="前往云邮提交",
+                launch_url=launch_url,
+                action_label="前往 U校园完成" if is_unipus else "前往云邮提交",
             )
 
         if changed:
@@ -330,6 +508,10 @@ class MonitorService:
         on_progress: Callable[[str], None] | None = None,
         on_done: Callable[[bool, str], None],
     ) -> None:
+        if str(aid).startswith("unipus:"):
+            on_done(False, "U校园作业暂不支持客户端内提交，请点击卡片前往 U校园完成")
+            return
+
         def _worker() -> None:
             try:
                 try:
@@ -362,6 +544,10 @@ class MonitorService:
         threading.Thread(target=_worker, daemon=True).start()
 
     def fetch_detail_async(self, aid: str, callback: Callable[[dict[str, Any]], None]) -> None:
+        if str(aid).startswith("unipus:"):
+            callback({"text": "", "images": [], "image_paths": [], "resources": []})
+            return
+
         def _worker() -> None:
             try:
                 try:

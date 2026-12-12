@@ -14,6 +14,7 @@ from app.monitor_service import MonitorService
 from app.ucloud_client import parse_datetime
 from app.ui_assets_server import UIAssetServer
 from app.ui_theme import classify_deadline, get_palette
+from app.windows_integration import open_in_firefox
 from app.win32_window import (
     apply_dwm_chrome,
     attach_frameless_resize_subclass,
@@ -159,6 +160,16 @@ class _BoardJsApi:
     def open_ucloud(self) -> None:
         self._owner.on_open_ucloud()
 
+    def open_url(self, url: str) -> dict[str, Any]:
+        target = str(url or "").strip()
+        if not (target.startswith("https://") or target.startswith("http://")):
+            return {"ok": False, "error": "无效的跳转链接"}
+        try:
+            open_in_firefox(target)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def refresh_now(self) -> None:
         self._owner.service.refresh_now_async()
 
@@ -242,7 +253,7 @@ class TrayPopupWindow:
 
         self._api = _BoardJsApi(self)
         self._win = webview.create_window(
-            "云邮作业看板",
+            "BUPT作业看板",
             url=self.assets.url("board.html"),
             js_api=self._api,
             width=self.DEFAULT_WIDTH,
@@ -530,13 +541,25 @@ class TrayPopupWindow:
                     "badgeFg": fg_col,
                     "badgeBg": bg_col,
                     "cachedDetail": cached_detail_payload,
+                    "source": str(item.get("source") or "ucloud"),
+                    "sourceLabel": str(item.get("source_label") or ""),
+                    "url": str(item.get("url") or ""),
+                    "teacher": str(item.get("teacher") or ""),
+                    "homeworkType": str(item.get("homework_type") or ""),
+                    "platform": str(item.get("platform") or ""),
+                    "canSubmit": bool(item.get("can_submit", item.get("source") != "unipus")),
                 }
             )
+
+        effective_auth_state = auth.auth_state
+        if effective_auth_state == "unconfigured" and auth.unipus_auth_state == "ok":
+            effective_auth_state = "ok"
 
         return {
             "theme": pal.name,
             "topmost": bool(self.store.config.board_topmost),
-            "authState": auth.auth_state,
+            "authState": effective_auth_state,
+            "unipusAuthState": auth.unipus_auth_state,
             "lastError": state.last_error or "",
             "shortError": _format_short_error(state.last_error or ""),
             "lastSyncClock": format_sync_clock(state.last_refresh_at),

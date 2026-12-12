@@ -76,6 +76,12 @@ class _SettingsJsApi:
     def cas_clear(self) -> dict[str, Any]:
         return self._owner._cas_clear_from_js()
 
+    def unipus_login(self, username: str, password: str) -> dict[str, Any]:
+        return self._owner._unipus_login_from_js(str(username or ""), str(password or ""))
+
+    def unipus_clear(self) -> dict[str, Any]:
+        return self._owner._unipus_clear_from_js()
+
 
 class SettingsWindow:
     """Edge WebView2 Settings window with 8px controls and smooth 200Hz scrolling."""
@@ -95,6 +101,8 @@ class SettingsWindow:
         on_opacity_preview: Callable[[float], None],
         on_cas_login: Callable[[str, str], tuple[bool, str]] | None = None,
         on_cas_clear: Callable[[], None] | None = None,
+        on_unipus_login: Callable[[str, str], tuple[bool, str]] | None = None,
+        on_unipus_clear: Callable[[], None] | None = None,
         ico_path: Path | None = None,
     ) -> None:
         self.store = store
@@ -106,6 +114,8 @@ class SettingsWindow:
         self.on_opacity_preview = on_opacity_preview
         self.on_cas_login = on_cas_login
         self.on_cas_clear = on_cas_clear
+        self.on_unipus_login = on_unipus_login
+        self.on_unipus_clear = on_unipus_clear
         self.ico_path = ico_path
 
         self._form: Any = None
@@ -126,7 +136,7 @@ class SettingsWindow:
             if self._win is not None:
                 return
             w = webview.create_window(
-                "设置 - 云邮作业看板",
+                "设置 - BUPT作业看板",
                 url=self.assets.url("settings.html"),
                 js_api=self._api,
                 width=self.WIDTH,
@@ -294,6 +304,11 @@ class SettingsWindow:
             "cas_auto_login": bool(self.store.has_cas_credentials()),
             "cas_username": auth.cas_username or "",
             "cas_has_password": bool(auth.cas_password_enc),
+            "unipus_auto_login": bool(self.store.has_unipus_credentials()),
+            "unipus_username": auth.unipus_username or "",
+            "unipus_has_password": bool(auth.unipus_password_enc),
+            "unipus_auth_state": auth.unipus_auth_state or "unconfigured",
+            "unipus_last_error": auth.unipus_last_error or "",
         }
 
     def _push_settings_data(self) -> None:
@@ -383,6 +398,29 @@ class SettingsWindow:
         return {
             "ok": True,
             "message": "已清除本地保存的统一认证账密",
+            "data": payload,
+        }
+
+    def _unipus_login_from_js(self, username: str, password: str) -> dict[str, Any]:
+        if self.on_unipus_login is None:
+            return {"ok": False, "error": "当前版本未启用 U校园登录服务"}
+        ok, message = self.on_unipus_login(username, password)
+        payload = self.build_settings_payload()
+        return {
+            "ok": bool(ok),
+            "message": message,
+            "data": payload,
+        }
+
+    def _unipus_clear_from_js(self) -> dict[str, Any]:
+        if self.on_unipus_clear is not None:
+            self.on_unipus_clear()
+        else:
+            self.store.clear_unipus_credentials()
+        payload = self.build_settings_payload()
+        return {
+            "ok": True,
+            "message": "已清除 U校园账密并移除 U校园待办",
             "data": payload,
         }
 

@@ -303,6 +303,42 @@ def get_palette(mode: str | None = "system", *, for_tray: bool = False) -> Theme
     return DARK_PALETTE if resolve_theme_name(mode, for_tray=for_tray) == "dark" else LIGHT_PALETTE
 
 
+_DEADLINE_GRADIENT_LIGHT = (
+    (0.00, (0xDC, 0x26, 0x26)),  # <= 0h: crimson red
+    (0.25, (0xEA, 0x58, 0x0C)),  # ~1.5d: vivid orange
+    (0.50, (0xCA, 0x8A, 0x04)),  # ~3.0d: readable amber-gold
+    (0.75, (0x65, 0xA3, 0x0D)),  # ~4.5d: fresh yellow-green
+    (1.00, (0x05, 0x96, 0x69)),  # >= 6.0d: crisp emerald green
+)
+
+_DEADLINE_GRADIENT_DARK = (
+    (0.00, (0xF8, 0x71, 0x71)),  # <= 0h: soft red
+    (0.25, (0xFB, 0x92, 0x3C)),  # ~1.5d: soft orange
+    (0.50, (0xFA, 0xCC, 0x15)),  # ~3.0d: warm yellow
+    (0.75, (0xA3, 0xE6, 0x35)),  # ~4.5d: lime green
+    (1.00, (0x34, 0xD3, 0x99)),  # >= 6.0d: emerald green
+)
+
+_GRADIENT_FULL_GREEN_MINUTES = 6.0 * 24.0 * 60.0  # 6 days
+
+
+def deadline_gradient_color(minutes_left: float, *, is_dark: bool = False) -> str:
+    """Compute a smooth continuous red -> amber -> green hex color for 0..6 days remaining."""
+    t = max(0.0, min(1.0, float(minutes_left) / _GRADIENT_FULL_GREEN_MINUTES))
+    stops = _DEADLINE_GRADIENT_DARK if is_dark else _DEADLINE_GRADIENT_LIGHT
+    for idx in range(len(stops) - 1):
+        t0, c0 = stops[idx]
+        t1, c1 = stops[idx + 1]
+        if t <= t1:
+            local = 0.0 if t1 <= t0 else (t - t0) / (t1 - t0)
+            r = int(round(c0[0] + (c1[0] - c0[0]) * local))
+            g = int(round(c0[1] + (c1[1] - c0[1]) * local))
+            b = int(round(c0[2] + (c1[2] - c0[2]) * local))
+            return f"#{r:02X}{g:02X}{b:02X}"
+    r, g, b = stops[-1][1]
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
 def classify_deadline(
     deadline_iso: str,
     *,
@@ -314,7 +350,7 @@ def classify_deadline(
             "none",
             "无截止时间",
             "#94A3B8" if is_dark else "#64748B",
-            "#2A3242" if is_dark else "#F1F5F9",
+            "transparent",
             None,
         )
 
@@ -324,13 +360,14 @@ def classify_deadline(
             "none",
             "时间未知",
             "#94A3B8" if is_dark else "#64748B",
-            "#2A3242" if is_dark else "#F1F5F9",
+            "transparent",
             None,
         )
 
     now = datetime.now().astimezone()
     secs = (dt - now).total_seconds()
     mins = secs / 60.0
+    fg_color = deadline_gradient_color(mins, is_dark=is_dark)
 
     if secs < 0:
         over_h = abs(secs) / 3600.0
@@ -341,17 +378,17 @@ def classify_deadline(
         return (
             "overdue",
             label,
-            "#FCA5A5" if is_dark else "#B91C1C",
-            "#4C1D24" if is_dark else "#FEE2E2",
+            fg_color,
+            "transparent",
             mins,
         )
 
     if mins < 60:
         return (
             "critical",
-            f"剩 {max(1, int(mins))} 分钟",
-            "#FDBA74" if is_dark else "#C2410C",
-            "#4A2511" if is_dark else "#FFEDD5",
+            f"{max(1, int(mins))} 分钟",
+            fg_color,
+            "transparent",
             mins,
         )
     if mins < 6 * 60:
@@ -359,29 +396,29 @@ def classify_deadline(
         m = int(mins % 60)
         return (
             "critical",
-            f"剩 {h}小时{m}分",
-            "#FDBA74" if is_dark else "#C2410C",
-            "#4A2511" if is_dark else "#FFEDD5",
+            f"{h}小时{m}分",
+            fg_color,
+            "transparent",
             mins,
         )
     if mins < 24 * 60:
         h = int(mins // 60)
         return (
             "soon",
-            f"剩 {h} 小时",
-            "#FCD34D" if is_dark else "#B45309",
-            "#453012" if is_dark else "#FEF3C7",
+            f"{h} 小时",
+            fg_color,
+            "transparent",
             mins,
         )
 
     days = int(mins // (24 * 60))
     rem_h = int((mins % (24 * 60)) // 60)
-    label = f"剩 {days}天{rem_h}时" if rem_h else f"剩 {days} 天"
+    label = f"{days}天{rem_h}时" if rem_h else f"{days} 天"
     return (
         "normal",
         label,
-        "#86EFAC" if is_dark else "#047857",
-        "#14432A" if is_dark else "#D1FAE5",
+        fg_color,
+        "transparent",
         mins,
     )
 

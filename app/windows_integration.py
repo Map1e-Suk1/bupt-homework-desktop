@@ -12,7 +12,7 @@ from typing import Callable
 
 from winotify import Notification, audio
 
-APP_ID = "BUPT 云邮作业看板"
+APP_ID = "BUPT作业看板"
 RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_REG_NAME = "BUPTHomeworkDesktop"
 UCLOUD_URL = "https://ucloud.bupt.edu.cn/"

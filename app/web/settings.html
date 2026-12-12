@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>设置 - 云邮作业看板</title>
+  <title>设置 - BUPT作业看板</title>
   <link rel="stylesheet" href="/common.css" />
 </head>
 <body>
@@ -155,6 +155,24 @@
           <div style="display:flex;gap:6px;flex-shrink:0;">
             <button type="button" class="btn btn-ghost btn-sm" id="cas-clear-btn" style="display:none;">清除账密</button>
             <button type="button" class="btn btn-primary btn-sm" id="cas-login-btn">登录并启用自动续期</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-title">U校园（Unipus）作业接入</div>
+      <div class="settings-card">
+        <div class="field-desc" style="margin-bottom:10px;">
+          可选功能：接入 U校园 5.0 待办作业，合并到看板列表与临近截止提醒中（标注「U校园」并提供直达跳转链接，不提供代提交）。账密使用 Windows DPAPI 本地加密保存。
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:8px;">
+          <input type="text" class="text-input" id="unipus-username" placeholder="U校园账号 / 手机号" autocomplete="username" style="flex:1;" />
+          <input type="password" class="text-input" id="unipus-password" placeholder="U校园密码" autocomplete="current-password" style="flex:1;" />
+        </div>
+        <div class="row-between" style="gap:8px;">
+          <div class="field-desc" id="unipus-status-line" style="flex:1;min-width:0;">未接入 U校园</div>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button type="button" class="btn btn-ghost btn-sm" id="unipus-clear-btn" style="display:none;">清除账密</button>
+            <button type="button" class="btn btn-primary btn-sm" id="unipus-login-btn">登录并接入 U校园</button>
           </div>
         </div>
       </div>
