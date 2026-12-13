@@ -909,11 +909,15 @@
       detailBox.innerHTML = "";
       const meta = document.createElement("div");
       meta.className = "unipus-meta-list";
-      const parts = [];
-      if (item.homeworkType) parts.push(`类型：${item.homeworkType}`);
-      if (item.teacher) parts.push(`教师：${item.teacher}`);
-      if (item.platform) parts.push(`平台：${item.platform}`);
-      meta.textContent = parts.length ? parts.join(" · ") : "来源：U校园 5.0 待办作业";
+      if (item.metaText) {
+        meta.textContent = item.metaText;
+      } else {
+        const parts = [];
+        if (item.homeworkType) parts.push(`类型：${item.homeworkType}`);
+        if (item.teacher) parts.push(`教师：${item.teacher}`);
+        if (item.platform) parts.push(`平台：${item.platform}`);
+        meta.textContent = parts.length ? parts.join(" · ") : "来源：U校园 5.0 待办作业";
+      }
       detailBox.appendChild(meta);
 
       const actRow = document.createElement("div");
@@ -921,7 +925,7 @@
       const jumpBtn = document.createElement("button");
       jumpBtn.type = "button";
       jumpBtn.className = "unipus-jump-link";
-      jumpBtn.textContent = "去U校园 ↗";
+      jumpBtn.textContent = item.itemKind === "exam" ? "去考试 ↗" : "去U校园 ↗";
       jumpBtn.title = item.url || "";
       jumpBtn.addEventListener("click", (e) => {
         e.stopPropagation();

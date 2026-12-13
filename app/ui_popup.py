@@ -759,6 +759,8 @@ class TrayPopupWindow:
                     "cachedDetail": cached_detail_payload,
                     "source": str(item.get("source") or "ucloud"),
                     "sourceLabel": str(item.get("source_label") or ""),
+                    "itemKind": str(item.get("item_kind") or ""),
+                    "metaText": str(item.get("meta_text") or ""),
                     "url": str(item.get("url") or ""),
                     "teacher": str(item.get("teacher") or ""),
                     "homeworkType": str(item.get("homework_type") or ""),

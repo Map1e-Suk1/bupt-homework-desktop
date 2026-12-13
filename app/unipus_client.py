@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -22,6 +23,8 @@ UNIPUS_CAS_AUTH_SERVICE = (
 )
 UNIPUS_USER_INFO_URL = "https://uai.unipus.cn/api/account/user/info"
 UNIPUS_HOMEWORK_AGG_URL = "https://uai.unipus.cn/api/portal/v1/homework/student-aggregation"
+UNIPUS_STUDENT_EXAMS_URL = "https://uai.unipus.cn/api/portal/v1/exam/student-exams"
+UNIPUS_EXAM_LIST_FALLBACK_URL = "https://itestcloud.unipus.cn/utest/itest/s/exam"
 
 # Unipus SSO frontend AES-128-CBC parameters (PKCS7, uppercase hex)
 UNIPUS_AES_KEY = bytes.fromhex("8AD70B641C024C7ADA2ECD082EC0334F")
@@ -394,6 +397,109 @@ def login_unipus_with_password(
     )
 
 
+def _sort_unipus_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _sort_key(it: dict[str, Any]) -> tuple[int, float, str, str]:
+        dt = parse_datetime(it.get("deadline"))
+        if dt is None:
+            return (1, float("inf"), str(it.get("course", "")), str(it.get("title", "")))
+        return (0, dt.timestamp(), str(it.get("course", "")), str(it.get("title", "")))
+
+    items.sort(key=_sort_key)
+    return items
+
+
+def _extract_exam_course(exam_name: str, tag_names: list[str]) -> str:
+    m = re.search(r"《([^》]+)》", exam_name)
+    if m and m.group(1).strip():
+        return f"{m.group(1).strip()} · 考试"
+    if tag_names:
+        return f"U校园 · {tag_names[0]}"
+    return "U校园 · 考试"
+
+
+def _format_exam_duration(raw_limit: Any) -> str:
+    text = str(raw_limit or "").strip()
+    if not text:
+        return ""
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return f"{text}分钟"
+    return text
+
+
+def parse_unipus_exam_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Normalize `/api/portal/v1/exam/student-exams` JSON into board items."""
+    data = payload.get("data") or {}
+    raw_items = data.get("items") if isinstance(data, dict) else []
+    list_url = str(data.get("listUrl") or "").strip() if isinstance(data, dict) else ""
+    if not isinstance(raw_items, list):
+        return []
+
+    normalized: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        raw_id = str(item.get("examId") or item.get("id") or "").strip()
+        if not raw_id:
+            continue
+        aid = f"unipus-exam:{raw_id}"
+        if aid in seen_ids:
+            continue
+        seen_ids.add(aid)
+
+        exam_name = str(item.get("examName") or item.get("title") or "未命名考试").strip()
+        exam_status = item.get("examStatus")
+        status_label = "考试中" if exam_status == 2 else "未开始"
+        tag_names = [str(t).strip() for t in (item.get("tagNames") or []) if str(t).strip()]
+        terminals = [str(t).strip() for t in (item.get("terminals") or []) if str(t).strip()]
+        duration = _format_exam_duration(item.get("examLimit"))
+        venue = str(item.get("venueName") or "").strip()
+
+        start_dt = parse_datetime(item.get("examStartTime"))
+        end_dt = parse_datetime(item.get("examEndTime"))
+        deadline = end_dt.isoformat() if end_dt else (start_dt.isoformat() if start_dt else "")
+
+        raw_url = str(item.get("examUrl") or list_url or UNIPUS_EXAM_LIST_FALLBACK_URL).strip()
+        url = resolve_unipus_url(raw_url) if raw_url else UNIPUS_EXAM_LIST_FALLBACK_URL
+
+        meta_parts: list[str] = [f"状态：{status_label}"]
+        if tag_names:
+            meta_parts.append(f"标签：{' / '.join(tag_names)}")
+        if duration:
+            meta_parts.append(f"时长：{duration}")
+        if terminals:
+            meta_parts.append(f"终端：{' / '.join(terminals)}")
+        if venue:
+            meta_parts.append(f"地点：{venue}")
+        if start_dt and end_dt:
+            meta_parts.append(
+                f"考试时间：{start_dt.strftime('%m-%d %H:%M')} — {end_dt.strftime('%m-%d %H:%M')}"
+            )
+
+        homework_type = (
+            f"{status_label} · {' / '.join(tag_names)}" if tag_names else f"考试（{status_label}）"
+        )
+        normalized.append(
+            {
+                "id": aid,
+                "course": _extract_exam_course(exam_name, tag_names),
+                "title": exam_name,
+                "deadline": deadline,
+                "source": "unipus",
+                "source_label": "U校园",
+                "item_kind": "exam",
+                "platform": "iTest",
+                "homework_type": homework_type,
+                "teacher": "",
+                "meta_text": " · ".join(meta_parts),
+                "url": url,
+                "can_submit": False,
+            }
+        )
+
+    return _sort_unipus_items(normalized)
+
+
 def parse_unipus_homework_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Normalize `/api/portal/v1/homework/student-aggregation` JSON into board items."""
     data = payload.get("data") or {}
@@ -436,6 +542,7 @@ def parse_unipus_homework_payload(payload: dict[str, Any]) -> list[dict[str, Any
                 "deadline": deadline,
                 "source": "unipus",
                 "source_label": "U校园",
+                "item_kind": "homework",
                 "platform": str(item.get("platform") or "UAI").strip(),
                 "homework_type": str(item.get("type") or "").strip(),
                 "teacher": str(item.get("teacherName") or "").strip(),
@@ -444,14 +551,7 @@ def parse_unipus_homework_payload(payload: dict[str, Any]) -> list[dict[str, Any
             }
         )
 
-    def _sort_key(it: dict[str, Any]) -> tuple[int, float, str, str]:
-        dt = parse_datetime(it.get("deadline"))
-        if dt is None:
-            return (1, float("inf"), str(it.get("course", "")), str(it.get("title", "")))
-        return (0, dt.timestamp(), str(it.get("course", "")), str(it.get("title", "")))
-
-    normalized.sort(key=_sort_key)
-    return normalized
+    return _sort_unipus_items(normalized)
 
 
 class UnipusClient:
@@ -513,4 +613,45 @@ class UnipusClient:
                 raise UnipusAuthError(f"U校园登录态失效：{msg or code}")
             raise RuntimeError(f"U校园作业接口返回错误：{msg or code}")
 
-        return parse_unipus_homework_payload(payload)
+        homework_items = parse_unipus_homework_payload(payload)
+        exam_items = self._fetch_exams_safely(sess, headers)
+        if not exam_items:
+            return homework_items
+
+        merged: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for it in homework_items + exam_items:
+            aid = str(it.get("id") or "")
+            if aid and aid not in seen:
+                seen.add(aid)
+                merged.append(it)
+        return _sort_unipus_items(merged)
+
+    def _fetch_exams_safely(
+        self,
+        sess: requests.Session,
+        headers: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        try:
+            resp = sess.get(UNIPUS_STUDENT_EXAMS_URL, headers=headers, timeout=self.timeout)
+        except Exception:
+            return []
+        if resp.status_code in (401, 403):
+            raise UnipusAuthError(f"U校园考试接口鉴权失败 ({resp.status_code})")
+        if resp.status_code >= 400:
+            return []
+        try:
+            payload = resp.json()
+        except Exception:
+            return []
+        if not isinstance(payload, dict):
+            return []
+        code = payload.get("code")
+        msg = str(payload.get("message") or payload.get("msg") or "").strip()
+        if code in (401, 403):
+            raise UnipusAuthError(f"U校园登录态失效：{msg or code}")
+        if payload.get("success") is False and code != 1:
+            if any(k in msg.lower() for k in ("token", "auth", "login", "登录", "过期", "失效", "权限")):
+                raise UnipusAuthError(f"U校园登录态失效：{msg or code}")
+            return []
+        return parse_unipus_exam_payload(payload)

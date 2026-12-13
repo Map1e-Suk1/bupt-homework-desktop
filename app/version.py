@@ -5,7 +5,7 @@ from typing import Any
 
 import requests
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.1.0"
 GITHUB_REPO = "Map1e-Suk1/bupt-homework-desktop"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"

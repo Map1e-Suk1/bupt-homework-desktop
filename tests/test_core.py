@@ -1067,6 +1067,149 @@ class CoreTests(unittest.TestCase):
                 self.assertTrue(res2.get("has_update"))
                 self.assertEqual(mock_toast.call_count, 1)
 
+    def test_unipus_exam_parsing_and_merge(self) -> None:
+        from app.unipus_client import (
+            UNIPUS_HOMEWORK_AGG_URL,
+            UNIPUS_STUDENT_EXAMS_URL,
+            UnipusAuthError,
+            UnipusClient,
+            parse_unipus_exam_payload,
+        )
+
+        exam_payload = {
+            "code": 1,
+            "message": "success",
+            "success": True,
+            "data": {
+                "items": [
+                    {
+                        "examId": 1000539650,
+                        "examName": "2026秋季学期《新工科高阶英语》口语测试-1",
+                        "examStatus": 2,
+                        "tagNames": ["班级测试", "日常"],
+                        "terminals": ["电脑浏览器"],
+                        "examLimit": "5",
+                        "examStartTime": 1796788200000,
+                        "examEndTime": 1797177540000,
+                        "examUrl": "https://itestcloud.unipus.cn/utest/itest/s/exam?keyword=1000539650",
+                    },
+                    {
+                        "examId": 1000539650,
+                        "examName": "duplicate should be skipped",
+                        "examStatus": 2,
+                    },
+                    {
+                        "examId": 1000539999,
+                        "examName": "大学英语四级模拟测验",
+                        "examStatus": 1,
+                        "tagNames": ["学校考试"],
+                        "terminals": ["电脑客户端"],
+                        "examLimit": "120",
+                        "venueName": "教三-201",
+                        "examStartTime": 1797200000000,
+                        "examEndTime": 1797207200000,
+                        "examUrl": "",
+                    },
+                ],
+                "totalCount": 2,
+                "listUrl": "https://itestcloud.unipus.cn/utest/itest/s/exam",
+            },
+        }
+
+        items = parse_unipus_exam_payload(exam_payload)
+        self.assertEqual(len(items), 2)
+        first, second = items[0], items[1]
+        self.assertEqual(first["id"], "unipus-exam:1000539650")
+        self.assertEqual(first["course"], "新工科高阶英语 · 考试")
+        self.assertEqual(first["title"], "2026秋季学期《新工科高阶英语》口语测试-1")
+        self.assertEqual(first["source"], "unipus")
+        self.assertEqual(first["item_kind"], "exam")
+        self.assertEqual(first["can_submit"], False)
+        self.assertEqual(
+            first["url"],
+            "https://itestcloud.unipus.cn/utest/itest/s/exam?keyword=1000539650",
+        )
+        self.assertIn("状态：考试中", first["meta_text"])
+        self.assertIn("时长：5分钟", first["meta_text"])
+        self.assertIn("终端：电脑浏览器", first["meta_text"])
+
+        self.assertEqual(second["id"], "unipus-exam:1000539999")
+        self.assertEqual(second["course"], "U校园 · 学校考试")
+        self.assertEqual(second["url"], "https://itestcloud.unipus.cn/utest/itest/s/exam")
+        self.assertIn("状态：未开始", second["meta_text"])
+        self.assertIn("地点：教三-201", second["meta_text"])
+
+        # Test UnipusClient merging homework + exams and graceful fallback
+        with tempfile.TemporaryDirectory() as tmp:
+            store = DataStore(Path(tmp))
+            store.update_unipus_session(
+                jwt=_make_jwt({"openId": "oid-1", "exp": 4102444800}),
+                open_id="oid-1",
+                school_id="8236",
+            )
+            client = UnipusClient(store)
+            hw_payload = {
+                "code": 1,
+                "success": True,
+                "data": {
+                    "homework": {
+                        "items": [
+                            {
+                                "assignmentId": "hw-1",
+                                "title": "Unit 5 Essay",
+                                "endTime": "2026-12-15 23:59:59",
+                                "classes": [{"className": "新工科高阶英语"}],
+                                "detailSsoUrl": "/app/homework/do/hw-1",
+                            }
+                        ]
+                    }
+                },
+            }
+
+            class _RoutingSession:
+                def __init__(self, responses: dict[str, _FakeResponse]) -> None:
+                    self.responses = responses
+                    self.trust_env = True
+
+                def get(self, url: str, **kwargs: object) -> _FakeResponse:
+                    return self.responses[url]
+
+            # 1) Both homework and exam succeed -> merged & sorted by deadline
+            sess_ok = _RoutingSession(
+                {
+                    UNIPUS_HOMEWORK_AGG_URL: _FakeResponse(hw_payload),
+                    UNIPUS_STUDENT_EXAMS_URL: _FakeResponse(exam_payload),
+                }
+            )
+            with patch.object(client, "_session", return_value=sess_ok):
+                merged = client.fetch_undone_assignments()
+            self.assertEqual(
+                [x["id"] for x in merged],
+                ["unipus-exam:1000539650", "unipus-exam:1000539999", "unipus:hw-1"],
+            )
+
+            # 2) Exam endpoint returns 500 -> homework still returned cleanly
+            sess_degraded = _RoutingSession(
+                {
+                    UNIPUS_HOMEWORK_AGG_URL: _FakeResponse(hw_payload),
+                    UNIPUS_STUDENT_EXAMS_URL: _FakeResponse({}, status_code=500),
+                }
+            )
+            with patch.object(client, "_session", return_value=sess_degraded):
+                only_hw = client.fetch_undone_assignments()
+            self.assertEqual([x["id"] for x in only_hw], ["unipus:hw-1"])
+
+            # 3) Exam endpoint returns 401 -> raises UnipusAuthError for auto-reauth
+            sess_auth_err = _RoutingSession(
+                {
+                    UNIPUS_HOMEWORK_AGG_URL: _FakeResponse(hw_payload),
+                    UNIPUS_STUDENT_EXAMS_URL: _FakeResponse({}, status_code=401),
+                }
+            )
+            with patch.object(client, "_session", return_value=sess_auth_err):
+                with self.assertRaises(UnipusAuthError):
+                    client.fetch_undone_assignments()
+
 
 if __name__ == "__main__":
     unittest.main()
