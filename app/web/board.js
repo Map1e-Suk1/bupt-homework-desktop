@@ -310,7 +310,10 @@
       if (ver) window.pywebview?.api?.dismiss_update_banner(ver);
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") dismissCloseModal();
+      if (e.key === "Escape") {
+        dismissCloseModal();
+        dismissTodoModal();
+      }
     });
     document.getElementById("banner-btn").addEventListener("click", () => {
       window.pywebview?.api?.open_ucloud();
@@ -321,9 +324,580 @@
     document.getElementById("refresh-btn").addEventListener("click", () => {
       window.pywebview?.api?.refresh_now();
     });
+    document.getElementById("add-todo-btn").addEventListener("click", () => {
+      openTodoModal(null);
+    });
     document.getElementById("settings-btn").addEventListener("click", () => {
       window.pywebview?.api?.open_settings();
     });
+    bindTodoModal();
+  }
+
+  let editingTodoId = null;
+  const todoPicker = {
+    hasDeadline: false,
+    year: 0,
+    month: 0, // 0-indexed
+    day: 1,
+    hour: 23,
+    minute: 59,
+    viewYear: 0,
+    viewMonth: 0,
+    panelMode: "none", // "none" | "cal" | "time"
+  };
+
+  const WEEKDAY_CN = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+  function pad2(n) {
+    return String(Math.max(0, Math.floor(Number(n) || 0))).padStart(2, "0");
+  }
+
+  function isSameDate(y1, m1, d1, y2, m2, d2) {
+    return y1 === y2 && m1 === m2 && d1 === d2;
+  }
+
+  function getTodoDeadlineString() {
+    if (!todoPicker.hasDeadline) return "";
+    return `${todoPicker.year}-${pad2(todoPicker.month + 1)}-${pad2(todoPicker.day)}T${pad2(todoPicker.hour)}:${pad2(todoPicker.minute)}`;
+  }
+
+  function detectActiveDatePreset() {
+    if (!todoPicker.hasDeadline) return "none";
+    const now = new Date();
+    const checks = [
+      { key: "today", offset: 0 },
+      { key: "tomorrow", offset: 1 },
+      { key: "dayafter", offset: 2 },
+    ];
+    for (const c of checks) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + c.offset);
+      if (isSameDate(todoPicker.year, todoPicker.month, todoPicker.day, d.getFullYear(), d.getMonth(), d.getDate())) {
+        return c.key;
+      }
+    }
+    return "custom";
+  }
+
+  const WHEEL_ITEM_H = 28;
+  const wheelBuilt = { hour: false, min: false };
+
+  function updateWheelVisuals(colEl) {
+    if (!colEl) return;
+    const center = colEl.scrollTop;
+    const items = colEl.children;
+    const activeIdx = Math.round(center / WHEEL_ITEM_H);
+    for (let i = 0; i < items.length; i += 1) {
+      const dist = (i * WHEEL_ITEM_H - center) / WHEEL_ITEM_H;
+      const absD = Math.min(2.6, Math.abs(dist));
+      const scale = Math.max(0.74, 1 - absD * 0.115);
+      const opacity = Math.max(0.16, 1 - absD * 0.34);
+      const rotX = Math.max(-40, Math.min(40, dist * -17));
+      const el = items[i];
+      el.style.transform = `rotateX(${rotX.toFixed(1)}deg) scale(${scale.toFixed(3)})`;
+      el.style.opacity = opacity.toFixed(3);
+      el.classList.toggle("selected", i === activeIdx);
+    }
+  }
+
+  function scrollWheelTo(colEl, value, smooth = false) {
+    if (!colEl) return;
+    const targetTop = Math.max(0, Number(value) || 0) * WHEEL_ITEM_H;
+    if (smooth) {
+      colEl.scrollTo({ top: targetTop, behavior: "smooth" });
+    } else {
+      colEl.scrollTop = targetTop;
+    }
+    updateWheelVisuals(colEl);
+  }
+
+  function syncQuickTimeChips() {
+    const timePanel = document.getElementById("todo-time-panel");
+    const curTimeStr = `${pad2(todoPicker.hour)}:${pad2(todoPicker.minute)}`;
+    timePanel?.querySelectorAll(".todo-time-chip").forEach((chip) => {
+      chip.classList.toggle("active", chip.getAttribute("data-time") === curTimeStr);
+    });
+  }
+
+  function ensureTimeWheelBuilt(colEl, key, count, inputEl) {
+    if (!colEl || wheelBuilt[key]) return;
+    wheelBuilt[key] = true;
+    const frag = document.createDocumentFragment();
+    for (let v = 0; v < count; v += 1) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "todo-wheel-item";
+      btn.setAttribute("role", "option");
+      btn.textContent = pad2(v);
+      btn.addEventListener("click", () => {
+        if (colEl._suppressClickUntil && performance.now() < colEl._suppressClickUntil) return;
+        scrollWheelTo(colEl, v, true);
+      });
+      frag.appendChild(btn);
+    }
+    colEl.appendChild(frag);
+
+    let rafId = 0;
+    colEl.addEventListener("scroll", () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        updateWheelVisuals(colEl);
+        const idx = Math.max(0, Math.min(count - 1, Math.round(colEl.scrollTop / WHEEL_ITEM_H)));
+        if (todoPicker[key] !== idx) {
+          todoPicker[key] = idx;
+          if (inputEl && document.activeElement !== inputEl) {
+            inputEl.value = pad2(idx);
+          }
+          syncQuickTimeChips();
+        }
+      });
+    }, { passive: true });
+
+    colEl.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const step = e.deltaY > 0 ? 1 : -1;
+      const curIdx = Math.round(colEl.scrollTop / WHEEL_ITEM_H);
+      const nextIdx = Math.max(0, Math.min(count - 1, curIdx + step));
+      scrollWheelTo(colEl, nextIdx, true);
+    }, { passive: false });
+
+    let isDown = false, dragMoved = false, startY = 0, startTop = 0, lastY = 0, lastT = 0, vel = 0, ptrId = null, inertiaRaf = 0;
+    const syncWheel = () => {
+      updateWheelVisuals(colEl);
+      const idx = Math.max(0, Math.min(count - 1, Math.round(colEl.scrollTop / WHEEL_ITEM_H)));
+      if (todoPicker[key] !== idx) {
+        todoPicker[key] = idx;
+        if (inputEl && document.activeElement !== inputEl) inputEl.value = pad2(idx);
+        syncQuickTimeChips();
+      }
+    };
+    colEl.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = 0; }
+      isDown = true; dragMoved = false; startY = e.clientY; startTop = colEl.scrollTop;
+      lastY = e.clientY; lastT = performance.now(); vel = 0; ptrId = e.pointerId;
+    });
+    colEl.addEventListener("pointermove", (e) => {
+      if (!isDown || e.pointerId !== ptrId) return;
+      const dy = e.clientY - startY;
+      if (!dragMoved && Math.abs(dy) > 3) {
+        dragMoved = true; colEl.classList.add("dragging");
+        try { colEl.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      if (!dragMoved) return;
+      colEl.scrollTop = Math.max(0, Math.min((count - 1) * WHEEL_ITEM_H, startTop - dy));
+      syncWheel();
+      const now = performance.now(), dt = now - lastT;
+      if (dt > 0) { vel = vel * 0.45 + ((lastY - e.clientY) / dt) * 0.55; lastY = e.clientY; lastT = now; }
+    });
+    const finishDrag = (e) => {
+      if (!isDown || (e && e.pointerId !== ptrId)) return;
+      isDown = false; ptrId = null;
+      if (!dragMoved) return;
+      colEl._suppressClickUntil = performance.now() + 90;
+      try { if (colEl.hasPointerCapture?.(e.pointerId)) colEl.releasePointerCapture(e.pointerId); } catch (_) {}
+      const maxTop = (count - 1) * WHEEL_ITEM_H;
+      const snap = () => {
+        colEl.classList.remove("dragging");
+        scrollWheelTo(colEl, Math.max(0, Math.min(count - 1, Math.round(colEl.scrollTop / WHEEL_ITEM_H))), true);
+      };
+      if (Math.abs(vel) > 0.14) {
+        let prevT = performance.now();
+        const step = (now) => {
+          const dt = Math.min(32, Math.max(8, now - prevT)); prevT = now;
+          const nextTop = colEl.scrollTop + vel * dt;
+          if (nextTop <= 0 || nextTop >= maxTop) {
+            colEl.scrollTop = Math.max(0, Math.min(maxTop, nextTop));
+            syncWheel(); inertiaRaf = 0; snap(); return;
+          }
+          colEl.scrollTop = nextTop; syncWheel();
+          vel *= Math.pow(0.92, dt / 16);
+          if (Math.abs(vel) < 0.04) { inertiaRaf = 0; snap(); return; }
+          inertiaRaf = requestAnimationFrame(step);
+        };
+        inertiaRaf = requestAnimationFrame(step);
+      } else { snap(); }
+    };
+    colEl.addEventListener("pointerup", finishDrag);
+    colEl.addEventListener("pointercancel", finishDrag);
+  }
+
+  function renderTodoPicker({ smoothWheel = false } = {}) {
+    const seg = document.getElementById("todo-quick-seg");
+    const dtBar = document.getElementById("todo-dt-bar");
+    const dateTrigger = document.getElementById("todo-date-trigger");
+    const timeBox = document.getElementById("todo-time-box");
+    const dateDisplay = document.getElementById("todo-date-display");
+    const hourInput = document.getElementById("todo-hour-input");
+    const minInput = document.getElementById("todo-min-input");
+    const calPanel = document.getElementById("todo-cal-panel");
+    const timePanel = document.getElementById("todo-time-panel");
+    const calMonth = document.getElementById("todo-cal-month");
+    const calGrid = document.getElementById("todo-cal-grid");
+    const hourCol = document.getElementById("todo-wheel-hour");
+    const minCol = document.getElementById("todo-wheel-min");
+
+    const activePreset = detectActiveDatePreset();
+    seg?.querySelectorAll(".todo-seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-preset") === activePreset);
+    });
+
+    if (!todoPicker.hasDeadline) {
+      dtBar?.classList.add("hidden");
+      calPanel?.classList.add("hidden");
+      timePanel?.classList.add("hidden");
+      return;
+    }
+
+    dtBar?.classList.remove("hidden");
+    dateTrigger?.classList.toggle("active", todoPicker.panelMode === "cal");
+    timeBox?.classList.toggle("active", todoPicker.panelMode === "time");
+
+    const selDate = new Date(todoPicker.year, todoPicker.month, todoPicker.day);
+    const now = new Date();
+    const yearPrefix = todoPicker.year !== now.getFullYear() ? `${todoPicker.year}年` : "";
+    if (dateDisplay) {
+      dateDisplay.textContent = `${yearPrefix}${todoPicker.month + 1}月${todoPicker.day}日 ${WEEKDAY_CN[selDate.getDay()]}`;
+    }
+    if (hourInput && document.activeElement !== hourInput) {
+      hourInput.value = pad2(todoPicker.hour);
+    }
+    if (minInput && document.activeElement !== minInput) {
+      minInput.value = pad2(todoPicker.minute);
+    }
+
+    // Calendar panel
+    if (todoPicker.panelMode === "cal") {
+      calPanel?.classList.remove("hidden");
+      if (calMonth) {
+        calMonth.textContent = `${todoPicker.viewYear}年${todoPicker.viewMonth + 1}月`;
+      }
+      if (calGrid) {
+        calGrid.innerHTML = "";
+        const firstOfMonth = new Date(todoPicker.viewYear, todoPicker.viewMonth, 1);
+        const startOffset = (firstOfMonth.getDay() + 6) % 7;
+        const startDate = new Date(todoPicker.viewYear, todoPicker.viewMonth, 1 - startOffset);
+        for (let i = 0; i < 42; i += 1) {
+          const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + i);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "todo-cal-day";
+          btn.textContent = String(d.getDate());
+          if (d.getMonth() !== todoPicker.viewMonth) btn.classList.add("other-month");
+          if (isSameDate(d.getFullYear(), d.getMonth(), d.getDate(), now.getFullYear(), now.getMonth(), now.getDate())) {
+            btn.classList.add("today");
+          }
+          if (isSameDate(d.getFullYear(), d.getMonth(), d.getDate(), todoPicker.year, todoPicker.month, todoPicker.day)) {
+            btn.classList.add("selected");
+          }
+          btn.addEventListener("click", () => {
+            todoPicker.year = d.getFullYear();
+            todoPicker.month = d.getMonth();
+            todoPicker.day = d.getDate();
+            todoPicker.viewYear = d.getFullYear();
+            todoPicker.viewMonth = d.getMonth();
+            renderTodoPicker();
+          });
+          calGrid.appendChild(btn);
+        }
+      }
+    } else {
+      calPanel?.classList.add("hidden");
+    }
+
+    // Vertical scroll drum time panel
+    if (todoPicker.panelMode === "time") {
+      timePanel?.classList.remove("hidden");
+      ensureTimeWheelBuilt(hourCol, "hour", 24, hourInput);
+      ensureTimeWheelBuilt(minCol, "minute", 60, minInput);
+      syncQuickTimeChips();
+      requestAnimationFrame(() => {
+        scrollWheelTo(hourCol, todoPicker.hour, smoothWheel);
+        scrollWheelTo(minCol, todoPicker.minute, smoothWheel);
+      });
+    } else {
+      timePanel?.classList.add("hidden");
+    }
+  }
+
+  function setTodoPickerFromLocalStr(localStr) {
+    const now = new Date();
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(localStr || "").trim());
+    if (m) {
+      todoPicker.hasDeadline = true;
+      todoPicker.year = Number(m[1]);
+      todoPicker.month = Number(m[2]) - 1;
+      todoPicker.day = Number(m[3]);
+      todoPicker.hour = Math.min(23, Math.max(0, Number(m[4])));
+      todoPicker.minute = Math.min(59, Math.max(0, Number(m[5])));
+      todoPicker.viewYear = todoPicker.year;
+      todoPicker.viewMonth = todoPicker.month;
+      todoPicker.panelMode = "none";
+    } else {
+      todoPicker.hasDeadline = false;
+      todoPicker.year = now.getFullYear();
+      todoPicker.month = now.getMonth();
+      todoPicker.day = now.getDate();
+      todoPicker.hour = 23;
+      todoPicker.minute = 59;
+      todoPicker.viewYear = now.getFullYear();
+      todoPicker.viewMonth = now.getMonth();
+      todoPicker.panelMode = "none";
+    }
+    renderTodoPicker();
+  }
+
+  function openTodoModal(item) {
+    const backdrop = document.getElementById("todo-modal-backdrop");
+    if (!backdrop) return;
+    const titleHeader = document.getElementById("todo-modal-title");
+    const saveBtn = document.getElementById("todo-modal-save");
+    const titleInput = document.getElementById("todo-title-input");
+    const courseInput = document.getElementById("todo-course-input");
+    const noteInput = document.getElementById("todo-note-input");
+    const errEl = document.getElementById("todo-error-text");
+
+    if (item && item.id) {
+      editingTodoId = item.id;
+      if (titleHeader) titleHeader.textContent = "编辑自定义待办";
+      if (saveBtn) saveBtn.textContent = "保存";
+      if (titleInput) titleInput.value = item.title || "";
+      if (courseInput) courseInput.value = item.course === "自定义待办" ? "" : (item.course || "");
+      if (noteInput) noteInput.value = item.note || "";
+      setTodoPickerFromLocalStr(item.deadlineLocal || "");
+    } else {
+      editingTodoId = null;
+      if (titleHeader) titleHeader.textContent = "添加自定义待办";
+      if (saveBtn) saveBtn.textContent = "添加";
+      if (titleInput) titleInput.value = "";
+      if (courseInput) courseInput.value = "";
+      if (noteInput) noteInput.value = "";
+      setTodoPickerFromLocalStr("");
+    }
+    if (errEl) {
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+    }
+    backdrop.classList.remove("hidden");
+    setTimeout(() => {
+      titleInput?.focus();
+    }, 20);
+  }
+
+  function dismissTodoModal() {
+    const backdrop = document.getElementById("todo-modal-backdrop");
+    if (backdrop) backdrop.classList.add("hidden");
+    editingTodoId = null;
+    todoPicker.panelMode = "none";
+  }
+
+  function bindTodoModal() {
+    const backdrop = document.getElementById("todo-modal-backdrop");
+    if (!backdrop) return;
+    const titleInput = document.getElementById("todo-title-input");
+    const courseInput = document.getElementById("todo-course-input");
+    const noteInput = document.getElementById("todo-note-input");
+    const hourInput = document.getElementById("todo-hour-input");
+    const minInput = document.getElementById("todo-min-input");
+    const errEl = document.getElementById("todo-error-text");
+    const saveBtn = document.getElementById("todo-modal-save");
+
+    const showErr = (msg) => {
+      if (!errEl) return;
+      errEl.textContent = msg || "";
+      errEl.classList.toggle("hidden", !msg);
+    };
+
+    const syncTimeInputsToState = () => {
+      if (hourInput) {
+        const h = parseInt(hourInput.value.replace(/\D/g, ""), 10);
+        if (!Number.isNaN(h)) todoPicker.hour = Math.min(23, Math.max(0, h));
+        hourInput.value = pad2(todoPicker.hour);
+      }
+      if (minInput) {
+        const m = parseInt(minInput.value.replace(/\D/g, ""), 10);
+        if (!Number.isNaN(m)) todoPicker.minute = Math.min(59, Math.max(0, m));
+        minInput.value = pad2(todoPicker.minute);
+      }
+    };
+
+    const submitForm = async () => {
+      syncTimeInputsToState();
+      const title = (titleInput?.value || "").trim();
+      const course = (courseInput?.value || "").trim();
+      const deadline = getTodoDeadlineString();
+      const note = (noteInput?.value || "").trim();
+      if (!title) {
+        showErr("请输入待办标题");
+        titleInput?.focus();
+        return;
+      }
+      showErr("");
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const res = editingTodoId
+          ? await window.pywebview?.api?.update_custom_todo(editingTodoId, title, course, deadline, note)
+          : await window.pywebview?.api?.add_custom_todo(title, course, deadline, note);
+        if (res && res.ok) {
+          const wasEdit = Boolean(editingTodoId);
+          dismissTodoModal();
+          showBoardToast(wasEdit ? "已更新自定义待办" : "已添加自定义待办");
+        } else {
+          showErr((res && res.error) || "保存失败，请重试");
+        }
+      } catch (err) {
+        showErr(`保存失败：${err && err.message ? err.message : err}`);
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    };
+
+    document.getElementById("todo-modal-cancel-x")?.addEventListener("click", dismissTodoModal);
+    document.getElementById("todo-modal-cancel")?.addEventListener("click", dismissTodoModal);
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === e.currentTarget) dismissTodoModal();
+    });
+    saveBtn?.addEventListener("click", submitForm);
+
+    [titleInput, courseInput].forEach((inp) => {
+      inp?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submitForm();
+        }
+      });
+    });
+
+    // Quick segmented presets
+    document.getElementById("todo-quick-seg")?.querySelectorAll(".todo-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const preset = btn.getAttribute("data-preset");
+        if (preset === "none") {
+          todoPicker.hasDeadline = false;
+          todoPicker.panelMode = "none";
+          renderTodoPicker();
+          return;
+        }
+        const now = new Date();
+        if (preset === "today" || preset === "tomorrow" || preset === "dayafter") {
+          const offset = preset === "today" ? 0 : (preset === "tomorrow" ? 1 : 2);
+          const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+          todoPicker.hasDeadline = true;
+          todoPicker.year = d.getFullYear();
+          todoPicker.month = d.getMonth();
+          todoPicker.day = d.getDate();
+          todoPicker.viewYear = d.getFullYear();
+          todoPicker.viewMonth = d.getMonth();
+          todoPicker.panelMode = "none";
+        } else if (preset === "custom") {
+          if (!todoPicker.hasDeadline) {
+            todoPicker.hasDeadline = true;
+            todoPicker.year = now.getFullYear();
+            todoPicker.month = now.getMonth();
+            todoPicker.day = now.getDate();
+            todoPicker.viewYear = now.getFullYear();
+            todoPicker.viewMonth = now.getMonth();
+          }
+          todoPicker.panelMode = "cal";
+        }
+        renderTodoPicker();
+      });
+    });
+
+    document.getElementById("todo-date-trigger")?.addEventListener("click", () => {
+      todoPicker.panelMode = todoPicker.panelMode === "cal" ? "none" : "cal";
+      if (todoPicker.panelMode === "cal") {
+        todoPicker.viewYear = todoPicker.year;
+        todoPicker.viewMonth = todoPicker.month;
+      }
+      renderTodoPicker();
+    });
+
+    document.getElementById("todo-time-box")?.addEventListener("click", (e) => {
+      const isNumInput = e.target?.classList?.contains("todo-time-num");
+      if (isNumInput && todoPicker.panelMode === "time") return;
+      todoPicker.panelMode = todoPicker.panelMode === "time" ? "none" : "time";
+      renderTodoPicker();
+    });
+
+    document.getElementById("todo-cal-prev")?.addEventListener("click", () => {
+      todoPicker.viewMonth -= 1;
+      if (todoPicker.viewMonth < 0) {
+        todoPicker.viewMonth = 11;
+        todoPicker.viewYear -= 1;
+      }
+      renderTodoPicker();
+    });
+
+    document.getElementById("todo-cal-next")?.addEventListener("click", () => {
+      todoPicker.viewMonth += 1;
+      if (todoPicker.viewMonth > 11) {
+        todoPicker.viewMonth = 0;
+        todoPicker.viewYear += 1;
+      }
+      renderTodoPicker();
+    });
+
+    backdrop.querySelectorAll(".todo-time-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const val = chip.getAttribute("data-time") || "23:59";
+        const [h, m] = val.split(":").map((x) => parseInt(x, 10));
+        todoPicker.hour = Number.isNaN(h) ? 23 : h;
+        todoPicker.minute = Number.isNaN(m) ? 59 : m;
+        if (hourInput) hourInput.value = pad2(todoPicker.hour);
+        if (minInput) minInput.value = pad2(todoPicker.minute);
+        renderTodoPicker({ smoothWheel: true });
+      });
+    });
+
+    const bindTimeNum = (input, key, maxVal) => {
+      if (!input) return;
+      input.addEventListener("focus", () => {
+        input.select();
+        if (todoPicker.panelMode !== "time") {
+          todoPicker.panelMode = "time";
+          renderTodoPicker();
+        }
+      });
+      input.addEventListener("input", () => {
+        const digits = input.value.replace(/\D/g, "").slice(0, 2);
+        input.value = digits;
+        const n = parseInt(digits, 10);
+        if (!Number.isNaN(n)) {
+          todoPicker[key] = Math.min(maxVal, Math.max(0, n));
+        }
+      });
+      input.addEventListener("blur", () => {
+        syncTimeInputsToState();
+        renderTodoPicker();
+      });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          todoPicker[key] = (todoPicker[key] + 1) % (maxVal + 1);
+          input.value = pad2(todoPicker[key]);
+          renderTodoPicker();
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          todoPicker[key] = (todoPicker[key] + maxVal) % (maxVal + 1);
+          input.value = pad2(todoPicker[key]);
+          renderTodoPicker();
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          submitForm();
+        }
+      });
+      input.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 1 : -1;
+        todoPicker[key] = (todoPicker[key] + delta + (maxVal + 1)) % (maxVal + 1);
+        input.value = pad2(todoPicker[key]);
+        renderTodoPicker();
+      }, { passive: false });
+    };
+
+    bindTimeNum(hourInput, "hour", 23);
+    bindTimeNum(minInput, "minute", 59);
   }
 
   function applyTheme(themeName) {
@@ -411,7 +985,7 @@
       state.authState +
       "|" +
       state.assignments
-        .map((a) => `${a.id}:${a.source || "ucloud"}:${a.course}:${a.title}:${a.deadline}:${a.url || ""}`)
+        .map((a) => `${a.id}:${a.source || "ucloud"}:${a.course}:${a.title}:${a.deadline}:${a.note || ""}:${a.url || ""}`)
         .join(";")
     );
   }
@@ -905,6 +1479,53 @@
 
   function renderDetailInner(aid, detailBox) {
     const item = findAssignment(aid);
+    if (item && item.source === "custom") {
+      detailBox.innerHTML = "";
+      const noteEl = document.createElement("div");
+      noteEl.className = "detail-text";
+      noteEl.textContent = (item.note || "").trim() || "（暂无备注）";
+      detailBox.appendChild(noteEl);
+
+      const actRow = document.createElement("div");
+      actRow.className = "detail-actions custom-detail-actions";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "custom-action-btn custom-edit-btn";
+      editBtn.textContent = "编辑";
+      editBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openTodoModal(item);
+      });
+
+      const doneBtn = document.createElement("button");
+      doneBtn.type = "button";
+      doneBtn.className = "custom-action-btn custom-done-btn";
+      doneBtn.textContent = "完成 ✓";
+      doneBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        doneBtn.disabled = true;
+        try {
+          const res = await window.pywebview?.api?.delete_custom_todo(item.id);
+          if (res && res.ok) {
+            if (expandedId === item.id) expandedId = null;
+            showBoardToast("已完成并移除待办");
+          } else {
+            doneBtn.disabled = false;
+            showBoardToast((res && res.error) || "移除失败");
+          }
+        } catch (_err) {
+          doneBtn.disabled = false;
+          showBoardToast("移除失败");
+        }
+      });
+
+      actRow.appendChild(editBtn);
+      actRow.appendChild(doneBtn);
+      detailBox.appendChild(actRow);
+      return;
+    }
+
     if (item && item.source === "unipus") {
       detailBox.innerHTML = "";
       const meta = document.createElement("div");
@@ -1091,7 +1712,7 @@
 
   async function ensureDetailLoaded(aid) {
     const item = findAssignment(aid);
-    if (item && item.source === "unipus") return;
+    if (item && (item.source === "unipus" || item.source === "custom")) return;
     if (detailCache.has(aid) || loadingIds.has(aid)) return;
     loadingIds.add(aid);
     try {
@@ -1300,6 +1921,10 @@
       const targetItem = findAssignment(targetAid);
       if (targetItem && targetItem.source === "unipus") {
         showBoardToast("U校园作业请点击「去U校园」在网页中完成");
+        return;
+      }
+      if (targetItem && targetItem.source === "custom") {
+        showBoardToast("自定义待办不支持上传附件");
         return;
       }
       const draft = getSubmissionDraft(targetAid);

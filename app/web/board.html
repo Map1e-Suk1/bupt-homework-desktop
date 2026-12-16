@@ -81,8 +81,9 @@
 
     <footer class="app-footer">
       <div class="footer-left">
-        <button class="btn btn-primary" id="open-ucloud-btn" type="button">打开云邮</button>
+        <button class="btn btn-primary" id="add-todo-btn" type="button" title="添加自定义待办">+ 待办</button>
         <button class="btn btn-neutral" id="refresh-btn" type="button">刷新作业</button>
+        <button class="btn btn-neutral" id="open-ucloud-btn" type="button" title="在浏览器中打开云邮">云邮 ↗</button>
       </div>
       <button class="btn btn-ghost" id="settings-btn" type="button">设置</button>
     </footer>
@@ -122,6 +123,99 @@
         <div class="close-modal-actions">
           <button class="btn btn-neutral" id="update-prompt-decline" type="button">暂不开启</button>
           <button class="btn btn-primary" id="update-prompt-accept" type="button">开启推送</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="close-modal-backdrop hidden" id="todo-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="todo-modal-title">
+      <div class="close-modal todo-modal">
+        <div class="close-modal-header">
+          <div class="close-modal-title" id="todo-modal-title">添加自定义待办</div>
+          <button class="btn btn-icon close-modal-x" id="todo-modal-cancel-x" type="button" title="取消" aria-label="取消">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="7" y1="7" x2="17" y2="17"></line>
+              <line x1="17" y1="7" x2="7" y2="17"></line>
+            </svg>
+          </button>
+        </div>
+        <div class="todo-form">
+          <label class="todo-field">
+            <span class="todo-label">待办标题 <span class="todo-req">*</span></span>
+            <input type="text" class="text-input todo-input" id="todo-title-input" maxlength="120" placeholder="例如：交实验报告 / 复习线代第三章" />
+          </label>
+          <label class="todo-field">
+            <span class="todo-label">课程 / 分类</span>
+            <input type="text" class="text-input todo-input" id="todo-course-input" maxlength="60" placeholder="留空默认「自定义待办」" />
+          </label>
+          <div class="todo-field">
+            <span class="todo-label">截止时间</span>
+            <div class="todo-quick-seg" id="todo-quick-seg" role="group" aria-label="快捷截止日期">
+              <button type="button" class="todo-seg-btn active" data-preset="none">无截止</button>
+              <button type="button" class="todo-seg-btn" data-preset="today">今天</button>
+              <button type="button" class="todo-seg-btn" data-preset="tomorrow">明天</button>
+              <button type="button" class="todo-seg-btn" data-preset="dayafter">后天</button>
+              <button type="button" class="todo-seg-btn" data-preset="custom">选日期</button>
+            </div>
+            <div class="todo-dt-bar hidden" id="todo-dt-bar">
+              <button type="button" class="todo-date-trigger" id="todo-date-trigger" title="展开/收起日历">
+                <span id="todo-date-display">选择日期</span>
+              </button>
+              <span class="todo-dt-divider"></span>
+              <div class="todo-time-box" id="todo-time-box" title="点击展开时间面板，或直接输入/滚轮调整">
+                <input type="text" inputmode="numeric" maxlength="2" class="todo-time-num" id="todo-hour-input" aria-label="小时" value="23" />
+                <span class="todo-time-colon">:</span>
+                <input type="text" inputmode="numeric" maxlength="2" class="todo-time-num" id="todo-min-input" aria-label="分钟" value="59" />
+              </div>
+            </div>
+            <div class="todo-cal-panel hidden" id="todo-cal-panel">
+              <div class="todo-cal-head">
+                <button type="button" class="todo-cal-nav" id="todo-cal-prev" aria-label="上个月">‹</button>
+                <span class="todo-cal-month" id="todo-cal-month">2026年12月</span>
+                <button type="button" class="todo-cal-nav" id="todo-cal-next" aria-label="下个月">›</button>
+              </div>
+              <div class="todo-cal-weekdays">
+                <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+              </div>
+              <div class="todo-cal-grid" id="todo-cal-grid"></div>
+            </div>
+            <div class="todo-time-panel hidden" id="todo-time-panel">
+              <div class="todo-time-quick-row">
+                <span class="todo-cal-times-label">常用</span>
+                <div class="todo-cal-time-chips">
+                  <button type="button" class="todo-time-chip" data-time="08:00">08:00</button>
+                  <button type="button" class="todo-time-chip" data-time="12:00">12:00</button>
+                  <button type="button" class="todo-time-chip" data-time="18:00">18:00</button>
+                  <button type="button" class="todo-time-chip" data-time="22:00">22:00</button>
+                  <button type="button" class="todo-time-chip" data-time="23:59">23:59</button>
+                </div>
+              </div>
+              <div class="todo-wheel-stage">
+                <div class="todo-wheel-highlight" aria-hidden="true"></div>
+                <div class="todo-wheel-col-wrap">
+                  <div class="todo-wheel-col-title">时</div>
+                  <div class="todo-wheel-viewport">
+                    <div class="todo-wheel-col" id="todo-wheel-hour" role="listbox" aria-label="小时"></div>
+                  </div>
+                </div>
+                <div class="todo-wheel-sep" aria-hidden="true">:</div>
+                <div class="todo-wheel-col-wrap">
+                  <div class="todo-wheel-col-title">分</div>
+                  <div class="todo-wheel-viewport">
+                    <div class="todo-wheel-col" id="todo-wheel-min" role="listbox" aria-label="分钟"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <label class="todo-field">
+            <span class="todo-label">备注（可选）</span>
+            <textarea class="text-input todo-input todo-note-input" id="todo-note-input" rows="2" maxlength="500" placeholder="补充要求、地点或链接..."></textarea>
+          </label>
+          <div class="todo-error hidden" id="todo-error-text"></div>
+        </div>
+        <div class="close-modal-actions">
+          <button class="btn btn-neutral" id="todo-modal-cancel" type="button">取消</button>
+          <button class="btn btn-primary" id="todo-modal-save" type="button">添加</button>
         </div>
       </div>
     </div>

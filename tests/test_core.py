@@ -1210,6 +1210,83 @@ class CoreTests(unittest.TestCase):
                 with self.assertRaises(UnipusAuthError):
                     client.fetch_undone_assignments()
 
+    def test_custom_todos_crud_persistence_merge_and_reminders(self) -> None:
+        from datetime import datetime, timedelta
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = DataStore(Path(tmp))
+            store.auth.auth_state = "ok"
+            store.auth.authorization = "Bearer fake"
+            store.auth.blade_auth = "fake"
+            updates: list[bool] = []
+            service = MonitorService(
+                store,
+                Path(tmp) / "icon.png",
+                on_state_updated=lambda: updates.append(True),
+            )
+
+            # Empty title rejected
+            with self.assertRaises(ValueError):
+                service.add_custom_todo(title="   ")
+
+            soon_dt = (datetime.now().astimezone() + timedelta(minutes=30)).replace(second=0, microsecond=0)
+            todo1 = service.add_custom_todo(
+                title="交大物实验报告",
+                course="大学物理实验",
+                deadline=soon_dt.strftime("%Y-%m-%dT%H:%M"),
+                note="记得带实验数据签字页",
+            )
+            todo2 = service.add_custom_todo(title="整理期末笔记")
+
+            self.assertTrue(todo1["id"].startswith("custom:"))
+            self.assertEqual(todo1["course"], "大学物理实验")
+            self.assertEqual(todo2["course"], "自定义待办")
+            self.assertEqual(todo2["deadline"], "")
+            self.assertEqual([x["id"] for x in store.state.assignments], [todo1["id"], todo2["id"]])
+
+            # Persisted across DataStore reload
+            reloaded = DataStore(Path(tmp))
+            self.assertEqual(len(reloaded.get_custom_todos()), 2)
+
+            # Update todo2
+            updated = service.update_custom_todo(
+                todo2["id"],
+                title="整理线代期末笔记",
+                course="线性代数",
+                deadline="",
+                note="重点复习特征值",
+            )
+            self.assertEqual(updated["title"], "整理线代期末笔记")
+            self.assertEqual(updated["course"], "线性代数")
+
+            # Survives cloud refresh & does not trigger "new homework" toast
+            later_dt = (datetime.now().astimezone() + timedelta(days=5)).isoformat()
+            service.client = MagicMock()
+            service.client.fetch_undone_assignments.return_value = [
+                {
+                    "id": "uc-99",
+                    "course": "线性代数",
+                    "title": "第8次作业",
+                    "deadline": later_dt,
+                }
+            ]
+            store.state.known_ids = ["uc-99"]
+            with patch("app.monitor_service.send_windows_toast") as mock_toast:
+                service.refresh_now()
+                # Order: todo1 (30m) -> uc-99 (2d) -> todo2 (no deadline)
+                self.assertEqual(
+                    [x["id"] for x in store.state.assignments],
+                    [todo1["id"], "uc-99", todo2["id"]],
+                )
+                # Reminder toast fires for todo1 (30m < 60m), not as "new homework"
+                self.assertEqual(mock_toast.call_count, 1)
+                self.assertIn("待办临近截止", mock_toast.call_args.args[0])
+
+            # Delete custom todo
+            self.assertTrue(service.delete_custom_todo(todo1["id"]))
+            self.assertEqual([x["id"] for x in store.state.assignments], ["uc-99", todo2["id"]])
+            self.assertEqual(len(store.get_custom_todos()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -229,6 +229,51 @@ class _BoardJsApi:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    def add_custom_todo(
+        self,
+        title: str,
+        course: str = "",
+        deadline: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        try:
+            item = self._owner.service.add_custom_todo(
+                title=str(title or ""),
+                course=str(course or ""),
+                deadline=str(deadline or ""),
+                note=str(note or ""),
+            )
+            return {"ok": True, "item": item}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def update_custom_todo(
+        self,
+        todo_id: str,
+        title: str,
+        course: str = "",
+        deadline: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        try:
+            item = self._owner.service.update_custom_todo(
+                str(todo_id or ""),
+                title=str(title or ""),
+                course=str(course or ""),
+                deadline=str(deadline or ""),
+                note=str(note or ""),
+            )
+            return {"ok": True, "item": item}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def delete_custom_todo(self, todo_id: str) -> dict[str, Any]:
+        try:
+            removed = self._owner.service.delete_custom_todo(str(todo_id or ""))
+            return {"ok": bool(removed)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
 
 class TrayPopupWindow:
     """Edge WebView2 homework board floating window with native 200Hz DWM resize/drag."""
@@ -682,10 +727,14 @@ class TrayPopupWindow:
             badges_map = {}
             for item in self.store.state.assignments:
                 aid = str(item.get("id", ""))
-                _, b_txt, b_fg, b_bg, _ = classify_deadline(
-                    str(item.get("deadline", "")),
-                    is_dark=pal.is_dark,
-                )
+                dl_str = str(item.get("deadline", ""))
+                if item.get("source") == "custom" and not (dl_str and parse_datetime(dl_str)):
+                    b_txt, b_fg, b_bg = "待办", pal.text_muted, "transparent"
+                else:
+                    _, b_txt, b_fg, b_bg, _ = classify_deadline(
+                        dl_str,
+                        is_dark=pal.is_dark,
+                    )
                 badges_map[aid] = {"badgeText": b_txt, "badgeFg": b_fg, "badgeBg": b_bg}
             self._eval_js_async(
                 f"window.__BOARD__ && window.__BOARD__.applyTheme({json.dumps(pal.name)}, {json.dumps(badges_map)})"
@@ -727,8 +776,16 @@ class TrayPopupWindow:
         assignments_out = []
         for item in state.assignments:
             aid = str(item.get("id", ""))
+            source = str(item.get("source") or "ucloud")
             deadline = str(item.get("deadline", ""))
-            _, badge_txt, fg_col, bg_col, _ = classify_deadline(deadline, is_dark=pal.is_dark)
+            dl_dt = parse_datetime(deadline) if deadline else None
+            if source == "custom" and not dl_dt:
+                badge_txt, fg_col, bg_col = "待办", pal.text_muted, "transparent"
+                due_clock = "无截止时间"
+            else:
+                _, badge_txt, fg_col, bg_col, _ = classify_deadline(deadline, is_dark=pal.is_dark)
+                due_clock = format_due_clock(deadline)
+            deadline_local = dl_dt.astimezone().strftime("%Y-%m-%dT%H:%M") if dl_dt else ""
 
             cached = self.store.state.details_cache.get(aid)
             content = str(item.get("content", "") or "").strip()
@@ -752,20 +809,22 @@ class TrayPopupWindow:
                     "course": str(item.get("course", "") or "未分类课程"),
                     "title": str(item.get("title", "")),
                     "deadline": deadline,
-                    "dueClock": format_due_clock(deadline),
+                    "deadlineLocal": deadline_local,
+                    "dueClock": due_clock,
                     "badgeText": badge_txt,
                     "badgeFg": fg_col,
                     "badgeBg": bg_col,
                     "cachedDetail": cached_detail_payload,
-                    "source": str(item.get("source") or "ucloud"),
+                    "source": source,
                     "sourceLabel": str(item.get("source_label") or ""),
                     "itemKind": str(item.get("item_kind") or ""),
                     "metaText": str(item.get("meta_text") or ""),
+                    "note": str(item.get("note") or ""),
                     "url": str(item.get("url") or ""),
                     "teacher": str(item.get("teacher") or ""),
                     "homeworkType": str(item.get("homework_type") or ""),
                     "platform": str(item.get("platform") or ""),
-                    "canSubmit": bool(item.get("can_submit", item.get("source") != "unipus")),
+                    "canSubmit": bool(item.get("can_submit", source not in ("unipus", "custom"))),
                 }
             )
 

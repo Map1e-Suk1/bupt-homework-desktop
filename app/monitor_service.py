@@ -438,9 +438,17 @@ class MonitorService:
                     self.store.auth.unipus_last_error = err_msg
                     self.store.save_auth()
 
-            merged = self._sort_merged_assignments(ucloud_items + unipus_items)
+            custom_items = self.store.get_custom_todos()
+            merged = self._sort_merged_assignments(ucloud_items + unipus_items + custom_items)
             if any_success or not unipus_configured:
                 self.store.state.assignments = merged
+            elif custom_items:
+                existing_non_custom = [
+                    x for x in self.store.state.assignments if x.get("source") != "custom"
+                ]
+                self.store.state.assignments = self._sort_merged_assignments(
+                    existing_non_custom + custom_items
+                )
             if any_success:
                 self.store.state.last_refresh_at = now_iso()
                 self._handle_new_assignments(merged)
@@ -460,6 +468,8 @@ class MonitorService:
         new_items: list[dict[str, Any]] = []
 
         for item in assignments:
+            if item.get("source") == "custom":
+                continue
             aid = str(item.get("id", ""))
             if aid and aid not in known:
                 known.add(aid)
@@ -533,23 +543,92 @@ class MonitorService:
             lead_label = format_reminder_spec([tightest])
             course = item.get("course", "")
             title = item.get("title", "")
-            is_unipus = item.get("source") == "unipus"
-            tag_prefix = "U校园 · " if is_unipus else ""
-            launch_url = (
-                str(item.get("url") or UNIPUS_PORTAL_URL)
-                if is_unipus
-                else (self.store.auth.home_url or UCLOUD_URL)
-            )
-            send_windows_toast(
-                f"作业临近截止（剩余不足 {lead_label}）",
-                f"[{tag_prefix}{course}] {title}\n截止：{dl.strftime('%m-%d %H:%M')}",
-                icon_path=self.icon_path,
-                launch_url=launch_url,
-                action_label="前往 U校园完成" if is_unipus else "前往云邮提交",
-            )
+            source = item.get("source")
+            if source == "custom":
+                send_windows_toast(
+                    f"待办临近截止（剩余不足 {lead_label}）",
+                    f"[{course}] {title}\n截止：{dl.strftime('%m-%d %H:%M')}",
+                    icon_path=self.icon_path,
+                )
+            else:
+                is_unipus = source == "unipus"
+                tag_prefix = "U校园 · " if is_unipus else ""
+                launch_url = (
+                    str(item.get("url") or UNIPUS_PORTAL_URL)
+                    if is_unipus
+                    else (self.store.auth.home_url or UCLOUD_URL)
+                )
+                send_windows_toast(
+                    f"作业临近截止（剩余不足 {lead_label}）",
+                    f"[{tag_prefix}{course}] {title}\n截止：{dl.strftime('%m-%d %H:%M')}",
+                    icon_path=self.icon_path,
+                    launch_url=launch_url,
+                    action_label="前往 U校园完成" if is_unipus else "前往云邮提交",
+                )
 
         if changed:
             self.store.save_state()
+
+    def _sync_custom_todos_into_assignments(self) -> None:
+        non_custom = [x for x in self.store.state.assignments if x.get("source") != "custom"]
+        custom_items = self.store.get_custom_todos()
+        self.store.state.assignments = self._sort_merged_assignments(non_custom + custom_items)
+        self.store.save_state()
+        self.on_state_updated()
+
+    @staticmethod
+    def _normalize_custom_deadline(raw_deadline: str) -> str:
+        text = str(raw_deadline or "").strip()
+        if not text:
+            return ""
+        dt = parse_datetime(text)
+        if dt is None:
+            raise ValueError("截止时间格式无效，请重新选择")
+        return dt.isoformat()
+
+    def add_custom_todo(
+        self,
+        *,
+        title: str,
+        course: str = "",
+        deadline: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        norm_deadline = self._normalize_custom_deadline(deadline)
+        item = self.store.add_custom_todo(
+            title=title,
+            course=course,
+            deadline=norm_deadline,
+            note=note,
+        )
+        self._sync_custom_todos_into_assignments()
+        return item
+
+    def update_custom_todo(
+        self,
+        todo_id: str,
+        *,
+        title: str,
+        course: str = "",
+        deadline: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        norm_deadline = self._normalize_custom_deadline(deadline)
+        item = self.store.update_custom_todo(
+            todo_id,
+            title=title,
+            course=course,
+            deadline=norm_deadline,
+            note=note,
+        )
+        self._sync_custom_todos_into_assignments()
+        return item
+
+    def delete_custom_todo(self, todo_id: str) -> bool:
+        removed = self.store.delete_custom_todo(todo_id)
+        if removed:
+            self._sync_custom_todos_into_assignments()
+        return removed
 
     def handle_renew_result(self, status: str, detail: str) -> None:
         if status == "cas_login_required":
@@ -579,8 +658,11 @@ class MonitorService:
         on_progress: Callable[[str], None] | None = None,
         on_done: Callable[[bool, str], None],
     ) -> None:
-        if str(aid).startswith("unipus:"):
-            on_done(False, "U校园作业暂不支持客户端内提交，请点击卡片前往 U校园完成")
+        if str(aid).startswith(("unipus:", "unipus-exam:")):
+            on_done(False, "U校园任务暂不支持客户端内提交，请点击卡片前往 U校园完成")
+            return
+        if str(aid).startswith("custom:"):
+            on_done(False, "自定义待办请直接在卡片中点击「完成」")
             return
 
         def _worker() -> None:
@@ -615,7 +697,7 @@ class MonitorService:
         threading.Thread(target=_worker, daemon=True).start()
 
     def fetch_detail_async(self, aid: str, callback: Callable[[dict[str, Any]], None]) -> None:
-        if str(aid).startswith("unipus:"):
+        if str(aid).startswith(("unipus:", "unipus-exam:", "custom:")):
             callback({"text": "", "images": [], "image_paths": [], "resources": []})
             return
 

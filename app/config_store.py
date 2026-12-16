@@ -4,6 +4,7 @@ import base64
 import json
 import re
 import threading
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -134,6 +135,7 @@ class AuthData:
 @dataclass
 class AppState:
     assignments: list[dict[str, Any]] = field(default_factory=list)
+    custom_todos: list[dict[str, Any]] = field(default_factory=list)
     known_ids: list[str] = field(default_factory=list)
     notified_thresholds: dict[str, list[int]] = field(default_factory=dict)
     details_cache: dict[str, Any] = field(default_factory=dict)
@@ -437,3 +439,99 @@ class DataStore:
             if error:
                 self.auth.unipus_last_error = error
             self.save_auth()
+
+    def get_custom_todos(self) -> list[dict[str, Any]]:
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            for raw in self.state.custom_todos:
+                if not isinstance(raw, dict):
+                    continue
+                tid = str(raw.get("id") or "").strip()
+                title = str(raw.get("title") or "").strip()
+                if not tid or not title:
+                    continue
+                out.append(
+                    {
+                        "id": tid,
+                        "course": str(raw.get("course") or "").strip() or "自定义待办",
+                        "title": title,
+                        "deadline": str(raw.get("deadline") or "").strip(),
+                        "note": str(raw.get("note") or "").strip(),
+                        "source": "custom",
+                        "source_label": "自定义",
+                        "can_submit": False,
+                        "created_at": str(raw.get("created_at") or ""),
+                    }
+                )
+            return out
+
+    def add_custom_todo(
+        self,
+        *,
+        title: str,
+        course: str = "",
+        deadline: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        clean_title = str(title or "").strip()
+        if not clean_title:
+            raise ValueError("请输入待办标题")
+        clean_course = str(course or "").strip() or "自定义待办"
+        item = {
+            "id": f"custom:{uuid.uuid4().hex[:12]}",
+            "course": clean_course,
+            "title": clean_title,
+            "deadline": str(deadline or "").strip(),
+            "note": str(note or "").strip(),
+            "source": "custom",
+            "source_label": "自定义",
+            "can_submit": False,
+            "created_at": now_iso(),
+        }
+        with self._lock:
+            self.state.custom_todos.append(item)
+            self.save_state()
+        return dict(item)
+
+    def update_custom_todo(
+        self,
+        todo_id: str,
+        *,
+        title: str,
+        course: str = "",
+        deadline: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        tid = str(todo_id or "").strip()
+        clean_title = str(title or "").strip()
+        if not clean_title:
+            raise ValueError("请输入待办标题")
+        clean_course = str(course or "").strip() or "自定义待办"
+        clean_deadline = str(deadline or "").strip()
+        clean_note = str(note or "").strip()
+        with self._lock:
+            for item in self.state.custom_todos:
+                if isinstance(item, dict) and str(item.get("id") or "") == tid:
+                    old_deadline = str(item.get("deadline") or "")
+                    item["title"] = clean_title
+                    item["course"] = clean_course
+                    item["deadline"] = clean_deadline
+                    item["note"] = clean_note
+                    if old_deadline != clean_deadline:
+                        self.state.notified_thresholds.pop(tid, None)
+                    self.save_state()
+                    return dict(item)
+        raise KeyError("未找到对应的自定义待办")
+
+    def delete_custom_todo(self, todo_id: str) -> bool:
+        tid = str(todo_id or "").strip()
+        with self._lock:
+            before = len(self.state.custom_todos)
+            self.state.custom_todos = [
+                x for x in self.state.custom_todos if not (isinstance(x, dict) and str(x.get("id") or "") == tid)
+            ]
+            removed = len(self.state.custom_todos) != before
+            if removed:
+                self.state.notified_thresholds.pop(tid, None)
+                self.save_state()
+            return removed
