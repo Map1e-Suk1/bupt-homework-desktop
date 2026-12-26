@@ -18,26 +18,142 @@ RUN_REG_NAME = "BUPTHomeworkDesktop"
 UCLOUD_URL = "https://ucloud.bupt.edu.cn/"
 
 
+def _find_running_firefox_exe() -> str | None:
+    """Return the executable path of an already-running firefox.exe (e.g. Developer Edition)."""
+    try:
+        TH32CS_SNAPPROCESS = 0x00000002
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel32 = ctypes.windll.kernel32
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if snap == INVALID_HANDLE_VALUE or not snap:
+            return None
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+            found: list[str] = []
+            while ok:
+                if entry.szExeFile.lower() == "firefox.exe":
+                    hproc = kernel32.OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION, False, entry.th32ProcessID
+                    )
+                    if hproc:
+                        try:
+                            buf = ctypes.create_unicode_buffer(1024)
+                            size = wintypes.DWORD(len(buf))
+                            if kernel32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(size)):
+                                exe_path = buf.value
+                                if exe_path and Path(exe_path).exists():
+                                    found.append(exe_path)
+                        finally:
+                            kernel32.CloseHandle(hproc)
+                ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+            if found:
+                # 优先返回进程数最多的安装目录（例如正在主用的 Developer Edition，避免被偶发弹窗进程干扰）
+                counts: dict[str, int] = {}
+                for item in found:
+                    counts[item] = counts.get(item, 0) + 1
+                return max(counts.items(), key=lambda kv: kv[1])[0]
+        finally:
+            kernel32.CloseHandle(snap)
+    except Exception:
+        pass
+    return None
+
+
+def _find_default_browser_firefox_exe() -> str | None:
+    """If Windows default https handler is a Firefox variant, return its exe path."""
+    # Win11 24H2+ 优先写入 UserChoiceLatest\ProgId，旧版系统回退到 UserChoice
+    subkeys = (
+        r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoiceLatest\ProgId",
+        r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+    )
+    for subkey in subkeys:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+                prog_id, _ = winreg.QueryValueEx(key, "ProgId")
+            if not prog_id:
+                continue
+            with winreg.OpenKey(
+                winreg.HKEY_CLASSES_ROOT,
+                rf"{prog_id}\shell\open\command",
+            ) as key:
+                cmd, _ = winreg.QueryValueEx(key, "")
+            cmd = str(cmd or "").strip()
+            if cmd.startswith('"'):
+                exe = cmd[1:].split('"', 1)[0]
+            else:
+                exe = cmd.split(" ", 1)[0]
+            if exe and Path(exe).name.lower() == "firefox.exe" and Path(exe).exists():
+                return exe
+        except Exception:
+            continue
+    return None
+
+
+def _find_firefox_in_registry() -> str | None:
+    reg_roots = (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)
+    subkeys = (
+        r"SOFTWARE\Mozilla\Firefox Developer Edition",
+        r"SOFTWARE\Mozilla\Mozilla Firefox",
+        r"SOFTWARE\Mozilla\Nightly",
+    )
+    for root in reg_roots:
+        for subkey in subkeys:
+            try:
+                with winreg.OpenKey(root, subkey) as key:
+                    ver, _ = winreg.QueryValueEx(key, "CurrentVersion")
+                with winreg.OpenKey(root, rf"{subkey}\{ver}\Main") as key:
+                    exe, _ = winreg.QueryValueEx(key, "PathToExe")
+                    if exe and Path(exe).exists():
+                        return str(exe)
+            except Exception:
+                continue
+    return None
+
+
 def find_firefox_exe() -> str | None:
+    # 1. 优先复用当前正在运行的 Firefox（如 Developer Edition），直接在新标签页打开
+    running = _find_running_firefox_exe()
+    if running:
+        return running
+
+    # 2. 其次尊重 Windows 默认浏览器（若默认浏览器本身就是某版 Firefox）
+    default_fx = _find_default_browser_firefox_exe()
+    if default_fx:
+        return default_fx
+
+    # 3. 检查注册表（覆盖 HKCU 与 HKLM，支持 Developer Edition / 正式版 / Nightly）
+    reg_fx = _find_firefox_in_registry()
+    if reg_fx:
+        return reg_fx
+
+    # 4. 常见安装路径兜底
     candidates = [
+        Path(r"C:\Program Files\Firefox Developer Edition\firefox.exe"),
+        Path(r"C:\Program Files (x86)\Firefox Developer Edition\firefox.exe"),
         Path(r"C:\Program Files\Mozilla Firefox\firefox.exe"),
         Path(r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe"),
     ]
     for p in candidates:
         if p.exists():
             return str(p)
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Mozilla\Mozilla Firefox") as key:
-            ver, _ = winreg.QueryValueEx(key, "CurrentVersion")
-        with winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE,
-            rf"SOFTWARE\Mozilla\Mozilla Firefox\{ver}\Main",
-        ) as key:
-            exe, _ = winreg.QueryValueEx(key, "PathToExe")
-            if exe and Path(exe).exists():
-                return str(exe)
-    except Exception:
-        pass
     return None
 
 
